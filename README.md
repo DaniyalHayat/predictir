@@ -27,6 +27,7 @@ Independent forecasts cover selected sports, economic, travel, weather and crypt
 | [`cloudflare/`](cloudflare/) | DNS, HTTPS and private-access operating policy |
 | [`components/`](components/) | Go depth replay, Java scoring and Ruby/MongoDB research receipts |
 | [`connector/`](connector/) | Separate Python public-data adapter |
+| [Python exporter](docs/python-research.md) | Public market snapshots and illustrative gaming/lodging spreadsheets |
 
 The main deployment uses Vercel, Railway and Supabase PostgreSQL. The Azure edition uses Container Apps, a private API and PostgreSQL, Key Vault and Azure Monitor. Both use the same app source.
 
