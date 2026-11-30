@@ -232,3 +232,26 @@ test('requests are closed when disabled and reject cross-site or oversized input
   assert.equal(publicAccessPath('/api/internal/access-requests'),false);
   assert.equal(publicAccessPath('/api/access/manage/other'),false);
 });
+
+test('failed owner sign-ins are bounded by trusted client IP without locking out the owner',async()=>{
+  const start=Date.parse('2026-11-11T12:10:00Z');
+  const options={env:{...env,VERCEL:'1'},fetcher:async()=>assert.fail('owner sign-in must not reach storage')};
+  const signIn=(code,{ip='192.0.2.91',now=start,forwarded='192.0.2.99'}={})=>handleAccessRequest(
+    new Request(origin+'/api/access/manage/sign-in',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',
+      'X-Vercel-IP-Country':'US','X-Vercel-Forwarded-For':ip,'X-Forwarded-For':forwarded},body:JSON.stringify({code})}),
+    'manage/sign-in',{...options,now});
+  for(let attempt=0;attempt<10;attempt++){
+    assert.equal((await signIn(attempt%2?'wrong':'x'.repeat(43),{forwarded:'192.0.2.'+attempt})).status,401);
+  }
+  const limited=await signIn('wrong');
+  assert.equal(limited.status,429);
+  assert.equal(limited.headers.get('retry-after'),'60');
+  assert.equal(limited.headers.get('cache-control'),'private, no-store');
+  assert.deepEqual(limited.headers.getSetCookie(),[]);
+  assert.doesNotMatch(await limited.text(),/wrong|192\.0\.2/);
+  const owner=await signIn(ownerCode);
+  assert.equal(owner.status,204);
+  assert.equal(hasAccessOwnerSession(new Headers({Cookie:cookiePair(owner.headers,'__Host-predictir-access-owner')}),options.env,start),true);
+  assert.equal((await signIn('wrong',{ip:'192.0.2.92'})).status,401);
+  assert.equal((await signIn('wrong',{now:start+60000})).status,401);
+});
