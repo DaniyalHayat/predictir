@@ -1,12 +1,35 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chooseMarket, readQuote, safeDiagnosticText, verifyAnswer } from '../tools/recruiter-check.mjs';
+import { chooseMarket, paperEntryFailure, readQuote, safeDiagnosticText, verifyAnswer } from '../tools/recruiter-check.mjs';
 
 test('failure diagnostics redact access links, contacts and long credentials', () => {
   const token = 'a'.repeat(64);
   const text = safeDiagnosticText(`Paused https://example.invalid/access#${token} owner@example.invalid ${token}`);
   assert.equal(text, 'Paused [URL] [EMAIL] [TOKEN]');
   assert.ok(safeDiagnosticText('notice '.repeat(100)).length <= 240);
+});
+
+test('paper refusal diagnostics retain the underlying quote failure after the generic save notice', () => {
+  const error = paperEntryFailure(['The paper update could not be saved. No successful paper execution is assumed.', 'No valid ask depth was filled. No paper position was opened.']);
+  assert.match(error.message, /quote or depth validation/);
+  assert.match(error.message, /No valid ask depth was filled/);
+  assert.doesNotMatch(error.message, /guest ledger/);
+});
+
+test('paper refusal diagnostics separate closed contracts from actual session guards', () => {
+  const generic = 'The paper update could not be saved. No successful paper execution is assumed.';
+  assert.match(paperEntryFailure([generic, 'The contract is not confirmed open before its trading close']).message, /closed contract/);
+  const account = paperEntryFailure([generic, 'Your guest session ended. A fresh paper account is loading.']);
+  assert.match(account.message, /paper account or ledger/);
+  assert.match(account.message, /Your guest session ended/);
+});
+
+test('paper refusal diagnostics bound every visible message and redact private details', () => {
+  const token = 'a'.repeat(64);
+  const error = paperEntryFailure([`Save failed https://example.invalid/access#${token} owner@example.invalid ${token}`, ...Array(10).fill('notice '.repeat(100))]);
+  assert.doesNotMatch(error.message, /example\.invalid|a{64}/);
+  assert.match(error.message, /\[URL\].*\[EMAIL\].*\[TOKEN\]/);
+  assert.ok(error.message.length <= 1024);
 });
 
 const row = (ticker, yes = '48.50¢', no = '52¢') => ({ ticker, yes, no });
