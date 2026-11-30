@@ -34,10 +34,19 @@ export function applicationOriginMatches(origin,url,{development=process.env.NOD
     return development&&loopback(supplied.hostname)&&loopback(own.hostname)&&supplied.protocol===own.protocol&&supplied.port===own.port;
   }catch{return false;}
 }
-export async function readProxyBody(request,maximum=20000){
+export async function readProxyBody(request,maximum=20000,{signal=request.signal}={}){
   if(Number(request.headers.get('content-length')||0)>maximum)throw Object.assign(new RangeError('Request too large'),{status:413});
   const reader=request.body?.getReader(),chunks=[];let size=0;
-  if(reader){try{while(true){const {value,done}=await reader.read();if(done)break;size+=value.byteLength;if(size>maximum){await reader.cancel();throw Object.assign(new RangeError('Request too large'),{status:413});}chunks.push(value);}}finally{reader.releaseLock();}}
+  const cancel=()=>{void reader?.cancel().catch(()=>{});};
+  signal?.addEventListener('abort',cancel,{once:true});
+  try{
+    if(signal?.aborted)cancel();
+    signal?.throwIfAborted();
+    if(reader)while(true){
+      const {value,done}=await reader.read();signal?.throwIfAborted();if(done)break;
+      size+=value.byteLength;if(size>maximum){cancel();throw Object.assign(new RangeError('Request too large'),{status:413});}chunks.push(value);
+    }
+  }finally{signal?.removeEventListener('abort',cancel);reader?.releaseLock();}
   return Buffer.concat(chunks).toString('utf8');
 }
 function relayEventStream(body,{requestSignal,abortUpstream,lifetimeMs,onUnexpectedError}){
@@ -99,6 +108,7 @@ export async function proxyBackend(request,path,{fetcher=fetch,jsonTimeoutMs=JSO
     url=new URL('/api'+route+new URL(request.url).search,address);
   }catch{return Response.json({error:'Backend configuration unavailable'},{status:503});}
   const streaming=route==='/stream'||route==='/portfolio/stream',trace=traceContext(request.headers);
+  if(streaming&&request.method!=='GET')return Response.json({error:'Method not allowed'},{status:405,headers:{'Cache-Control':'no-store'}});
   const headers={'x-market-edge-secret':process.env.MARKET_EDGE_SECRET||'','x-market-country':edition==='live'?access?.country||'':country||'US',
     'x-market-client-ip':edition==='live'?access?.ip||'local':request.headers.get('x-vercel-forwarded-for')?.split(',')[0]?.trim()||'local',Accept:streaming?'text/event-stream':'application/json',
     traceparent:trace.traceparent,tracestate:trace.tracestate};
@@ -117,14 +127,15 @@ export async function proxyBackend(request,path,{fetcher=fetch,jsonTimeoutMs=JSO
   if((privateRoute||streamLease)&&request.headers.get('sec-fetch-site'))headers['Sec-Fetch-Site']=request.headers.get('sec-fetch-site');
   let upstream,connectTimer;
   try{
-    let body;if(['POST','PUT'].includes(request.method)){body=await readProxyBody(request,streamLease?STREAM_LEASE_MAX_BYTES:route==='/account/portfolio'?1500000:positionReview?4000:headlineReplay?HEADLINE_REPLAY_MAX_BYTES:20000);headers['Content-Type']='application/json';}
+    if(!Number.isSafeInteger(jsonTimeoutMs)||jsonTimeoutMs<1||jsonTimeoutMs>JSON_TIMEOUT_MS)throw new RangeError('Invalid data deadline');
+    const timeout=Math.min(jsonTimeoutMs,streamLease?5000:positionReview?7600:headlineReplay?HEADLINE_REPLAY_TIMEOUT_MS+3000:JSON_TIMEOUT_MS);
+    const operationSignal=streaming?request.signal:AbortSignal.any([request.signal,AbortSignal.timeout(timeout)]);
+    let body;if(['POST','PUT'].includes(request.method)){body=await readProxyBody(request,streamLease?STREAM_LEASE_MAX_BYTES:route==='/account/portfolio'?1500000:positionReview?4000:headlineReplay?HEADLINE_REPLAY_MAX_BYTES:20000,{signal:operationSignal});headers['Content-Type']='application/json';}
     if(streaming){
       if(!Number.isInteger(streamConnectTimeoutMs)||streamConnectTimeoutMs<1||streamConnectTimeoutMs>connectLimit||!Number.isInteger(streamLifetimeMs)||streamLifetimeMs<1||streamLifetimeMs>lifetimeLimit)throw new RangeError('Invalid stream deadline');
       upstream=new AbortController();connectTimer=setTimeout(()=>upstream.abort(),streamConnectTimeoutMs);
     }
-    if(!Number.isSafeInteger(jsonTimeoutMs)||jsonTimeoutMs<1||jsonTimeoutMs>JSON_TIMEOUT_MS)throw new RangeError('Invalid data deadline');
-    const timeout=Math.min(jsonTimeoutMs,streamLease?5000:positionReview?7600:headlineReplay?HEADLINE_REPLAY_TIMEOUT_MS+3000:JSON_TIMEOUT_MS);
-    const result=await fetcher(url,{method:request.method,headers,body,redirect:'error',cache:'no-store',signal:AbortSignal.any([request.signal,streaming?upstream.signal:AbortSignal.timeout(timeout)])});
+    const result=await fetcher(url,{method:request.method,headers,body,redirect:'error',cache:'no-store',signal:streaming?AbortSignal.any([operationSignal,upstream.signal]):operationSignal});
     const type=result.headers.get('content-type')||'';
     if(/text\/html/i.test(type)){
       upstream?.abort();void result.body?.cancel().catch(()=>{});
