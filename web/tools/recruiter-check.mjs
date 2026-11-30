@@ -27,6 +27,8 @@ const MEASURES = {
   paper_entry_ms: 'Record browser-local paper contracts',
   paper_book_age_s: 'Executable entry book age (seconds)',
   portfolio_ms: 'Open My Trades to ledger read',
+  api_requests: 'Same-origin API requests in the main page',
+  scenarios_ms: 'Navigation, keyboard, recovery, isolation and paper exit',
   journey_ms: 'Full browser journey'
 };
 
@@ -64,13 +66,15 @@ function configuration() {
   const host = process.env.PREDICTIR_CANARY_HOST || 'canonical';
   assert.ok(['canonical', 'azure'].includes(host));
   const requireDedicatedCanary = process.env.PREDICTIR_REQUIRE_DEDICATED_CANARY === '1';
+  const scenarios = process.env.PREDICTIR_CANARY_SCENARIOS === '1';
+  if (scenarios && pairs !== 1) throw new CheckFailure('extended scenarios require one cold/warm pair');
   if (requireDedicatedCanary) {
     const matched = host === 'azure' ? publicUrl.hostname.endsWith('.azurecontainerapps.io') && !publicUrl.port
       : publicUrl.origin === 'https://predictir.dev';
     if (!matched) throw new CheckFailure('configured host does not match the monitored deployment');
   }
   return { publicUrl, privateUrl, pairs, host, demo: process.env.PREDICTIR_DEMO_DIR, requestForm: process.env.PREDICTIR_CANARY_REQUEST_FORM === '1',
-    requireDedicatedCanary };
+    requireDedicatedCanary, scenarios };
 }
 
 const elapsed = started => Math.round(performance.now() - started);
@@ -340,8 +344,14 @@ async function journey(page, settings, { cold = false, demo = false, priorPositi
   const mark = (key, from = started) => { metrics[key] = elapsed(from); };
   const clip = title => demo ? caption(page, title) : Promise.resolve();
   const errors = [];
+  let apiRequests = 0;
+  const onRequest = request => {
+    const url = new URL(request.url());
+    if (url.origin === settings.publicUrl.origin && url.pathname.startsWith('/api/')) apiRequests++;
+  };
   const onError = () => errors.push('browser runtime');
   page.on('pageerror', onError);
+  page.on('request', onRequest);
   try {
     await check(cold ? 'private link redemption' : 'warm authenticated navigation',
       () => openPrivatePage(page, settings, cold));
@@ -444,10 +454,12 @@ async function journey(page, settings, { cold = false, demo = false, priorPositi
     });
     await clip('My Trades · Paper position and live bid-side exit mark');
     await check('browser runtime', () => assert.equal(errors.length, 0));
+    metrics.api_requests = apiRequests;
     mark('journey_ms');
     return { metrics, position: { id: positionId, ticker: positionTicker } };
   } finally {
     page.off('pageerror', onError);
+    page.off('request', onRequest);
   }
 }
 
@@ -477,6 +489,159 @@ async function recordDemo(browser, settings) {
     await recording.close();
     if (passed) await video.saveAs(join(settings.demo, 'Predictir_Hosted_Desktop_Demo.webm'));
     await video.delete();
+  }
+}
+
+async function desktopScenarios(browser, page, settings, position) {
+  const started = performance.now();
+  const errors = [];
+  const onError = () => errors.push('browser runtime');
+  page.on('pageerror', onError);
+  const scenario = async (name, operation) => {
+    await check(name, operation);
+    console.log('Passed desktop scenario: ' + name);
+  };
+  try {
+    await page.getByRole('button', { name: 'Markets', exact: true }).click();
+    const verifyHistory = () => check('browser history and reload retain the session and paper position', async () => {
+      await page.getByRole('button', { name: 'Markets', exact: true }).click();
+      const selected = page.getByTestId('selected-ticker');
+      const first = await selected.innerText();
+      const rows = page.getByRole('region', { name: 'Market list', exact: true }).locator('[data-market-ticker]');
+      const tickers = await rows.evaluateAll(items => items.map(row => row.getAttribute('data-market-ticker')));
+      const next = tickers.find(ticker => TICKER_PATTERN.test(ticker || '') && ticker !== first);
+      if (!next) throw new CheckFailure('history scenario needs a second catalog contract');
+      const account = await page.evaluate(() => localStorage.getItem('predictir:active-account:v1'));
+      assert.ok(account?.startsWith('guest:'));
+      await rows.and(page.locator(`[data-market-ticker="${next}"]`)).getByRole('button', { name: /^Open / }).click();
+      const matching = ticker => document.querySelector('[data-testid="selected-ticker"]')?.textContent === ticker;
+      await page.waitForFunction(matching, next, { timeout: TIMEOUT });
+      await check('history Back restores the previous contract', async () => {
+        await page.goBack({ waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(matching, first, { timeout: TIMEOUT });
+      });
+      await check('history Forward restores the next contract', async () => {
+        await page.goForward({ waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(matching, next, { timeout: TIMEOUT });
+      });
+      await check('reload restores the linked contract', async () => {
+        const responses = [];
+        const observe = response => {
+          if (new URL(response.url()).pathname === '/api/workspace/context') responses.push(response);
+        };
+        page.on('response', observe);
+        try {
+          await page.reload({ waitUntil: 'domcontentloaded' });
+          await page.waitForFunction(matching, next, { timeout: 125000 });
+        } catch {
+          const state = await page.evaluate(() => ({
+            workspace: Boolean(document.querySelector('.workspace')),
+            selected: Boolean(document.querySelector('[data-testid="selected-ticker"]')),
+            navigationError: Boolean(document.querySelector('.navigation-error')),
+          })).catch(() => ({}));
+          const response = responses.at(-1);
+          const body = await response?.json().catch(() => null);
+          const reason = String(body?.error?.message || body?.error || '').replace(/https?:\/\/\S+|[A-Za-z0-9_-]{40,}/g, '[redacted]').slice(0, 160);
+          const headers = response?.headers() || {};
+          throw new CheckFailure(`reload contract restoration (workspace ${Boolean(state.workspace)}; selection ${Boolean(state.selected)}; navigation error ${Boolean(state.navigationError)}; context HTTP ${response?.status() || 'not observed'}; type ${headers['content-type'] || 'unknown'}; mitigation ${headers['cf-mitigated'] || headers['x-vercel-mitigated'] || 'none'}; retry ${headers['retry-after'] || 'none'}; ${reason})`);
+        } finally {
+          page.off('response', observe);
+        }
+      });
+      assert.equal(new URL(page.url()).pathname, '/');
+      await check('reload retains the guest identity', () => page.waitForFunction(
+        expected => localStorage.getItem('predictir:active-account:v1') === expected, account, { timeout: TIMEOUT }));
+      await check('reload retains the saved paper position', async () => assert.ok(await page.evaluate(
+        id => JSON.parse(localStorage.getItem('predictir:paper-journal:v1') || '{}')
+          .positions?.some(row => row.id === id), position.id)));
+    });
+    await scenario('keyboard tabs, appearance and focus recovery', async () => {
+      const overview = page.getByRole('tab', { name: 'Overview', exact: true });
+      await check('keyboard End and Home select the matching contract tabs', async () => {
+        await overview.focus();
+        await overview.press('End');
+        await page.waitForFunction(() => document.querySelector('#contract-tab-rules')?.getAttribute('aria-selected') === 'true');
+        await page.getByRole('tab', { name: 'Rules & sources', exact: true }).press('Home');
+        await page.waitForFunction(() => document.querySelector('#contract-tab-overview')?.getAttribute('aria-selected') === 'true');
+      });
+      const settingsButton = page.getByRole('button', { name: 'Appearance and model settings', exact: true });
+      const dialog = page.getByRole('dialog', { name: 'Your workspace', exact: true });
+      await check('appearance changes apply and Escape returns keyboard focus', async () => {
+        await settingsButton.click();
+        await dialog.getByRole('radio', { name: /^Light/ }).check();
+        await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+        await dialog.press('Escape');
+        await dialog.waitFor({ state: 'hidden', timeout: TIMEOUT });
+        await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Appearance and model settings');
+        await settingsButton.click();
+        await dialog.getByRole('radio', { name: /^Black/ }).check();
+        await dialog.press('Escape');
+        await page.waitForFunction(() => document.documentElement.dataset.theme === 'graphite');
+      });
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      assert.ok(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches));
+      await overview.press('ArrowRight');
+      await page.waitForFunction(() => document.querySelector('#contract-tab-research')?.getAttribute('aria-selected') === 'true');
+      await overview.click();
+    });
+    await scenario('catalog outage is visible and retry restores actual data', async () => {
+      const marketList = page.getByRole('region', { name: 'Market list', exact: true });
+      const pattern = '**/api/workspace/markets?*';
+      const outage = route => route.fulfill({ status: 503, contentType: 'application/json',
+        body: JSON.stringify({ error: 'Scenario catalog outage' }) });
+      await page.route(pattern, outage);
+      try {
+        await marketList.getByRole('button', { name: /^(Shuffle markets|Refresh market list)$/ }).click();
+        await marketList.getByRole('alert').filter({ hasText: 'Scenario catalog outage' }).waitFor({ timeout: TIMEOUT });
+      } finally {
+        await page.unroute(pattern, outage);
+      }
+      await Promise.all([
+        page.waitForResponse(response => new URL(response.url()).pathname === '/api/workspace/markets' && response.ok(), { timeout: TIMEOUT }),
+        marketList.getByRole('button', { name: 'Try again', exact: true }).click(),
+      ]);
+      await marketList.getByRole('alert').waitFor({ state: 'hidden', timeout: TIMEOUT });
+      await marketList.locator('[data-market-ticker]').first().waitFor({ timeout: TIMEOUT });
+    });
+    await scenario('another browser has an independent guest paper account', async () => {
+      const context = await browser.newContext({ viewport: VIEWPORT });
+      try {
+        const separate = await context.newPage();
+        await openPrivatePage(separate, settings, true);
+        await separate.waitForFunction(() => localStorage.getItem('predictir:active-account:v1')?.startsWith('guest:'), undefined, { timeout: TIMEOUT });
+        const identity = target => target.evaluate(() => localStorage.getItem('predictir:active-account:v1'));
+        assert.notEqual(await identity(separate), await identity(page));
+        await separate.getByRole('button', { name: 'My Trades', exact: true }).click();
+        await separate.getByRole('heading', { name: 'No open paper positions', exact: true }).waitFor({ timeout: TIMEOUT });
+        assert.equal(await separate.locator('[data-position-id]').count(), 0);
+      } finally {
+        await context.close();
+      }
+    });
+    await scenario('paper sale is saved and survives reload', async () => {
+      await page.getByRole('button', { name: 'My Trades', exact: true }).click();
+      const row = page.locator(`[data-position-id="${position.id}"]`);
+      await row.getByRole('button', { name: 'Close at bids', exact: true }).click({ timeout: TIMEOUT });
+      await page.getByRole('status').filter({ hasText: /^Recorded [\d,.]+ paper contracts closed/ }).waitFor({ timeout: TIMEOUT });
+      const sale = await page.evaluate(id => {
+        const ledger = JSON.parse(localStorage.getItem('predictir:paper-journal:v1') || '{}');
+        const position = ledger.positions?.find(row => row.id === id);
+        const trades = ledger.trades?.filter(row => row.position_id === id && row.action === 'sell');
+        return { remaining: position?.remaining_quantity, filled: trades?.reduce((sum, row) => sum + row.filled, 0) };
+      }, position.id);
+      assert.ok(sale.filled > 0 && sale.remaining >= 0 && Math.abs(sale.filled + sale.remaining - PAPER_QUANTITY) < 1e-8);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.getByRole('button', { name: 'My Trades', exact: true }).click();
+      await page.getByLabel('Include closed', { exact: true }).check();
+      await row.waitFor({ timeout: TIMEOUT });
+      assert.equal(await page.evaluate(id => JSON.parse(localStorage.getItem('predictir:paper-journal:v1') || '{}')
+        .positions?.find(row => row.id === id)?.remaining_quantity, position.id), sale.remaining);
+    });
+    await verifyHistory();
+    await check('extended browser runtime', () => assert.equal(errors.length, 0));
+    return { scenarios_ms: elapsed(started) };
+  } finally {
+    page.off('pageerror', onError);
   }
 }
 
@@ -529,7 +694,7 @@ async function main() {
     : import('playwright'));
   const channel = process.env.PREDICTIR_CANARY_BROWSER === 'chrome' ? 'chrome' : undefined;
   const browser = await check('Chromium launch', () => playwright.chromium.launch({channel}));
-  const results = { public: [], cold: [], warm: [] };
+  const results = { public: [], cold: [], warm: [], scenarios: [] };
   const stages = [];
   const capture = async (mode, run) => {
     try {
@@ -557,7 +722,8 @@ async function main() {
           const page = await context.newPage();
           const cold = await capture('cold', () => journey(page, settings, { cold: true }));
           if (cold) {
-            await capture('warm', () => journey(page, settings, { priorPosition: cold.position }));
+            const warm = await capture('warm', () => journey(page, settings, { priorPosition: cold.position }));
+            if (warm && settings.scenarios) await capture('scenarios', () => desktopScenarios(browser, page, settings, cold.position));
           }
         } finally {
           await context.close();

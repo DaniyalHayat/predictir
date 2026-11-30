@@ -11,6 +11,10 @@ on:
         type: choice
         options: [canonical, azure]
         default: canonical
+      extended:
+        description: Also check history, keyboard controls, outage recovery, browser isolation and paper exits
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,6 +36,7 @@ jobs:
     env:
       PREDICTIR_CANARY_HOST: ${{ matrix.host }}
       PREDICTIR_REQUIRE_DEDICATED_CANARY: '1'
+      PREDICTIR_CANARY_SCENARIOS: ${{ inputs.extended && '1' || '0' }}
     steps:
       - uses: actions/checkout@v7
         with:
