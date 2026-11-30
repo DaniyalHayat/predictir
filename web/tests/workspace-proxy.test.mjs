@@ -9,6 +9,69 @@ function environment(t){const keys=['MARKET_BACKEND_URL','MARKET_EDGE_SECRET','V
   t.after(()=>{for(const key of keys)if(before[key]===undefined)delete process.env[key];else process.env[key]=before[key];});
 }
 const headers={Origin:'https://predictir.dev','x-vercel-ip-country':'US','x-vercel-forwarded-for':'198.51.100.8'};
+test('stream lease renewal forwards one bounded JSON POST and its same-origin proof over actual HTTP',async t=>{
+  environment(t);let observed;
+  const server=createServer(async(request,response)=>{
+    const chunks=[];for await(const chunk of request)chunks.push(chunk);
+    observed={method:request.method,url:request.url,origin:request.headers.origin,site:request.headers['sec-fetch-site'],identity:request.headers['x-market-client-ip'],body:Buffer.concat(chunks).toString('utf8')};
+    response.writeHead(200,{'Content-Type':'application/json'});response.end('{"renewed":true}');
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));});
+  const body=JSON.stringify({lease_id:'c375e624-cdb8-4016-9cd8-e0c14c625970'});
+  const response=await proxyBackend(new Request('https://predictir.dev/api/stream/lease',{method:'POST',headers:{...headers,'Sec-Fetch-Site':'same-origin','Content-Type':'application/json'},body}),['stream','lease'],{
+    fetcher:(url,options)=>fetch('http://127.0.0.1:'+server.address().port+url.pathname,options),
+  });
+  assert.equal(response.status,200);assert.deepEqual(await response.json(),{renewed:true});
+  assert.deepEqual(observed,{method:'POST',url:'/api/stream/lease',origin:headers.Origin,site:'same-origin',identity:'198.51.100.8',body});
+});
+
+test('stream lease renewal rejects methods, queries, media types and unsafe browser origins before forwarding',async t=>{
+  environment(t);let calls=0;const options={fetcher:async()=>{calls++;return Response.json({renewed:true});}};
+  const request=(changes={})=>new Request(changes.url||'https://predictir.dev/api/stream/lease',{
+    method:changes.method||'POST',headers:changes.headers||{...headers,'Content-Type':'application/json'},...(changes.method==='GET'?{}:{body:'{}'}),
+  });
+  for(const method of ['GET','PUT','OPTIONS'])assert.equal((await proxyBackend(request({method}),['stream','lease'],options)).status,405);
+  assert.equal((await proxyBackend(request({url:'https://predictir.dev/api/stream/lease?lease_id=ignored'}),['stream','lease'],options)).status,400);
+  assert.equal((await proxyBackend(request({headers:{...headers,'Content-Type':'text/plain'}}),['stream','lease'],options)).status,415);
+  for(const incoming of [
+    {'Content-Type':'application/json','x-vercel-ip-country':'US'},
+    {...headers,Origin:'https://other.example','Content-Type':'application/json'},
+    ...['cross-site','same-site','none'].map(site=>({...headers,'Content-Type':'application/json','Sec-Fetch-Site':site})),
+  ])assert.equal((await proxyBackend(request({headers:incoming}),['stream','lease'],options)).status,403);
+  assert.equal(calls,0);
+});
+
+test('stream lease renewal accepts an absent fetch-site header only with a verified matching origin',async t=>{
+  environment(t);let calls=0;
+  const response=await proxyBackend(new Request('https://predictir.dev/api/stream/lease',{method:'POST',headers:{...headers,'Content-Type':'application/json; charset=utf-8'},body:'{}'}),['stream','lease'],{
+    fetcher:async(_url,options)=>{calls++;assert.equal(options.headers.Origin,headers.Origin);assert.equal(options.headers['Sec-Fetch-Site'],undefined);return Response.json({renewed:true});},
+  });
+  assert.equal(response.status,200);assert.equal(calls,1);
+});
+
+test('stream lease renewal rejects declared and chunked bodies above 256 bytes before forwarding',async t=>{
+  environment(t);let calls=0,cancelled=false,pulls=0;const options={fetcher:async()=>{calls++;return Response.json({renewed:true});}};
+  const declared=new Request('https://predictir.dev/api/stream/lease',{method:'POST',headers:{...headers,'Content-Type':'application/json','Content-Length':'257'},body:'{}'});
+  assert.equal((await proxyBackend(declared,['stream','lease'],options)).status,413);
+  const body=new ReadableStream({pull(controller){pulls++;controller.enqueue(new Uint8Array(128));},cancel(){cancelled=true;}});
+  const chunked=new Request('https://predictir.dev/api/stream/lease',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body,duplex:'half'});
+  assert.equal((await proxyBackend(chunked,['stream','lease'],options)).status,413);
+  assert.equal(cancelled,true);assert.ok(pulls<=4);assert.equal(calls,0);
+});
+
+test('only successful SSE responses forward the exact acknowledged stream lease duration',async t=>{
+  environment(t);
+  for(const value of [undefined,'45000','44999','45000, 45000','untrusted']){
+    const response=await proxyBackend(new Request('https://predictir.dev/api/stream?ticker=TEST',{headers}),['stream'],{fetcher:async()=>new Response('data: ready\n\n',{headers:{'Content-Type':'text/event-stream',...(value?{'X-Stream-Lease-Ms':value}:{})}})});
+    assert.equal(response.status,200);assert.equal(response.headers.get('x-stream-lease-ms'),value==='45000'?'45000':null);await response.body.cancel();
+  }
+  for(const [path,status] of [[['health'],200],[['stream'],429]]){
+    const response=await proxyBackend(new Request('https://predictir.dev/api/'+path.join('/'),{headers}),path,{fetcher:async()=>Response.json({status:'fixture'},{status,headers:{'X-Stream-Lease-Ms':'45000'}})});
+    assert.equal(response.status,status);assert.equal(response.headers.get('x-stream-lease-ms'),null);
+  }
+});
+
 test('proxy accepts only named public routes and prevents origin/country bypass before fetch',async t=>{
   environment(t);let calls=0;const options={fetcher:async()=>{calls++;return Response.json({ok:true});}};
   for(const path of [['portfolio','orders'],['..','mcp'],['workspace','secret'],['mcp']])assert.equal((await proxyBackend(new Request('https://predictir.dev/api/x',{headers}),path,options)).status,404);

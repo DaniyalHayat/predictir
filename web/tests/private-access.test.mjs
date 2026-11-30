@@ -259,6 +259,20 @@ test('a canary can forward market reads and guest session but cannot pass creden
   assert.equal(calls,5);
 });
 
+test('only an authenticated canary can renew its stream lease without gaining another write route',async t=>{
+  environment(t);const canary=await cookie('192.0.2.51',canaryToken);let calls=0;
+  const body=JSON.stringify({lease_id:'c375e624-cdb8-4016-9cd8-e0c14c625970'});
+  const make=(route,credential=canary)=>new Request('https://predictir.dev/api/'+route,{method:'POST',headers:{Cookie:credential,Origin:'https://predictir.dev','Content-Type':'application/json','Sec-Fetch-Site':'same-origin'},body});
+  const fetcher=async(url,options)=>{calls++;assert.equal(url.pathname,'/api/stream/lease');assert.equal(options.body,body);assert.equal(options.headers.Cookie,canary);assert.equal(options.headers.Origin,'https://predictir.dev');return Response.json({renewed:true});};
+  const response=await proxyBackend(make('stream/lease'),['stream','lease'],{fetcher});
+  assert.equal(response.status,200);assert.deepEqual(await response.json(),{renewed:true});
+  assert.equal((await proxyBackend(make('stream/lease',''),['stream','lease'],{fetcher})).status,401);
+  for(const route of ['account/logout','account/portfolio','journal','paper/size','stream/lease?lease_id=ignored']){
+    assert.equal((await proxyBackend(make(route),route.split('?',1)[0].split('/'),{fetcher})).status,401,route);
+  }
+  assert.equal(calls,1);
+});
+
 test('canary Ask Why only runs the single built-in selected contract question without invoking the paid model',async t=>{
   environment(t);
   const canary=await cookie('192.0.2.34',canaryToken),ticker='TEST-TICKER';

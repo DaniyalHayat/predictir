@@ -3,8 +3,9 @@ import {privateAccessResponse,shareCookieForward,shareAccessEnabled,shareAccessK
 import {traceContext,structuredLog} from '../runtime-observability.mjs';
 import {azureMode,azureOrigin} from './azure-mode.mjs';
 import {azureAccess} from './azure-access.mjs';
-const known=/^\/(?:session|account\/(?:login|logout|profile|portfolio)|health|book|market|markets|trades|history|brief|fees|resolve|stream|portfolio\/stream|journal|paper\/size|export\.xlsx|workspace\/(?:catalog|markets|portfolio-books|context|history|graphql|research|execution-research|position-review|opinions|recommendations|search|sources|attribution|evidence(?:\/search)?)|intelligence(?:\/(?:catalog|series|candles|execution|forward(?:\/(?:start|checkpoint))?))?)$/;
+const known=/^\/(?:session|account\/(?:login|logout|profile|portfolio)|health|book|market|markets|trades|history|brief|fees|resolve|stream(?:\/lease)?|portfolio\/stream|journal|paper\/size|export\.xlsx|workspace\/(?:catalog|markets|portfolio-books|context|history|graphql|research|execution-research|position-review|opinions|recommendations|search|sources|attribution|evidence(?:\/search)?)|intelligence(?:\/(?:catalog|series|candles|execution|forward(?:\/(?:start|checkpoint))?))?)$/;
 export const STREAM_CONNECT_TIMEOUT_MS=5000,STREAM_LIFETIME_MS=750000;
+export const STREAM_LEASE_MAX_BYTES=256;
 export const JSON_TIMEOUT_MS=50000,UPSTREAM_MAX_BYTES=8*1024*1024;
 function unavailableResponse(status=503,error='The data service is temporarily unavailable. Try again shortly.'){
   return Response.json({error,status:'unavailable'},{status,headers:{'Cache-Control':'no-store','Retry-After':'5','X-Content-Type-Options':'nosniff'}});
@@ -69,17 +70,22 @@ export async function proxyBackend(request,path,{fetcher=fetch,jsonTimeoutMs=JSO
   if(!process.env.MARKET_BACKEND_URL)return edition?Response.json({error:'Azure backend configuration unavailable'},{status:503}):null;
   if(!Array.isArray(path)||path.length>5||path.some(part=>typeof part!=='string'))return Response.json({error:'Unknown API route'},{status:404});
   const route='/'+path.join('/');
+  const streamLease=route==='/stream/lease';
   const positionReview=route==='/workspace/position-review';
   const headlineReplay=route==='/workspace/graphql';
   const privateRoute=route==='/session'||route.startsWith('/account/');
   const replayRoute=route==='/workspace/replay';
   if(edition==='replay'&&(!['/health','/workspace/replay'].includes(route)||request.method!=='GET'))return Response.json({error:'This route is unavailable in the replay edition'},{status:404});
+  if(streamLease&&request.method!=='POST')return Response.json({error:'Method not allowed'},{status:405,headers:{'Cache-Control':'no-store'}});
   if(!(known.test(route)||edition==='replay'&&replayRoute)||!['GET','POST','OPTIONS',...(route==='/account/portfolio'?['PUT']:[])].includes(request.method))return Response.json({error:'Unknown API route'},{status:404});
+  if(streamLease&&new URL(request.url).search)return Response.json({error:'Stream lease parameters must use the request body.'},{status:400,headers:{'Cache-Control':'no-store'}});
+  if(streamLease&&request.headers.get('content-type')?.split(';',1)[0].trim().toLowerCase()!=='application/json')return Response.json({error:'Use application/json.'},{status:415,headers:{'Cache-Control':'no-store'}});
   if(headlineReplay&&request.method==='POST'&&request.headers.get('content-type')?.split(';',1)[0].trim().toLowerCase()!=='application/json')
     return Response.json({errors:[{message:'Use application/json.'}]},{status:415,headers:{'Cache-Control':'no-store'}});
   if(privateRoute&&request.headers.get('sec-fetch-site')==='cross-site')return Response.json({error:'Open this action from the application.'},{status:403});
   const origin=request.headers.get('origin'),own=edition&&azureOrigin()||new URL(request.url).origin;
   if(origin&&!applicationOriginMatches(origin,own))return Response.json({error:'Use the application origin'},{status:403});
+  if(streamLease&&(!origin||request.headers.has('sec-fetch-site')&&request.headers.get('sec-fetch-site')!=='same-origin'))return Response.json({error:'Open this action from the application.'},{status:403});
   if(positionReview&&(request.headers.get('sec-fetch-site')==='cross-site'||!origin&&request.headers.get('sec-fetch-site')!=='same-origin'))
     return Response.json({error:'Open this review from the application.'},{status:403});
   if(privateRoute&&['POST','PUT'].includes(request.method)&&!origin)return Response.json({error:'Use the application origin'},{status:403});
@@ -107,17 +113,17 @@ export async function proxyBackend(request,path,{fetcher=fetch,jsonTimeoutMs=JSO
     const token=request.headers.get('x-ms-token-aad-id-token');
     if(token&&token.length<=8192)headers['x-ms-token-aad-id-token']=token;
   }
-  if(privateRoute&&origin)headers.Origin=origin;
-  if(privateRoute&&request.headers.get('sec-fetch-site'))headers['Sec-Fetch-Site']=request.headers.get('sec-fetch-site');
+  if((privateRoute||streamLease)&&origin)headers.Origin=origin;
+  if((privateRoute||streamLease)&&request.headers.get('sec-fetch-site'))headers['Sec-Fetch-Site']=request.headers.get('sec-fetch-site');
   let upstream,connectTimer;
   try{
-    let body;if(['POST','PUT'].includes(request.method)){body=await readProxyBody(request,route==='/account/portfolio'?1500000:positionReview?4000:headlineReplay?HEADLINE_REPLAY_MAX_BYTES:20000);headers['Content-Type']='application/json';}
+    let body;if(['POST','PUT'].includes(request.method)){body=await readProxyBody(request,streamLease?STREAM_LEASE_MAX_BYTES:route==='/account/portfolio'?1500000:positionReview?4000:headlineReplay?HEADLINE_REPLAY_MAX_BYTES:20000);headers['Content-Type']='application/json';}
     if(streaming){
       if(!Number.isInteger(streamConnectTimeoutMs)||streamConnectTimeoutMs<1||streamConnectTimeoutMs>connectLimit||!Number.isInteger(streamLifetimeMs)||streamLifetimeMs<1||streamLifetimeMs>lifetimeLimit)throw new RangeError('Invalid stream deadline');
       upstream=new AbortController();connectTimer=setTimeout(()=>upstream.abort(),streamConnectTimeoutMs);
     }
     if(!Number.isSafeInteger(jsonTimeoutMs)||jsonTimeoutMs<1||jsonTimeoutMs>JSON_TIMEOUT_MS)throw new RangeError('Invalid data deadline');
-    const timeout=Math.min(jsonTimeoutMs,positionReview?7600:headlineReplay?HEADLINE_REPLAY_TIMEOUT_MS+3000:JSON_TIMEOUT_MS);
+    const timeout=Math.min(jsonTimeoutMs,streamLease?5000:positionReview?7600:headlineReplay?HEADLINE_REPLAY_TIMEOUT_MS+3000:JSON_TIMEOUT_MS);
     const result=await fetcher(url,{method:request.method,headers,body,redirect:'error',cache:'no-store',signal:AbortSignal.any([request.signal,streaming?upstream.signal:AbortSignal.timeout(timeout)])});
     const type=result.headers.get('content-type')||'';
     if(/text\/html/i.test(type)){
@@ -135,6 +141,7 @@ export async function proxyBackend(request,path,{fetcher=fetch,jsonTimeoutMs=JSO
       }
       clearTimeout(connectTimer);
       outputHeaders['X-Accel-Buffering']='no';
+      if(result.headers.get('x-stream-lease-ms')==='45000')outputHeaders['X-Stream-Lease-Ms']='45000';
       outputBody=relayEventStream(result.body,{requestSignal:request.signal,abortUpstream:()=>upstream.abort(),lifetimeMs:streamLifetimeMs,
         onUnexpectedError:()=>onStreamError({route,error_code:'UPSTREAM_STREAM_INTERRUPTED',trace_id:trace.traceId})});
     }else{

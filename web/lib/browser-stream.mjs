@@ -1,21 +1,40 @@
-import {DataResponseError,retryAfterMilliseconds} from './transport.mjs';
+import {DataResponseError,retryAfterMilliseconds,readJSON} from './transport.mjs';
+import {STREAM_LEASE_MS,STREAM_LEASE_HEARTBEAT_MS} from './stream-lease.mjs';
 
 export function createBrowserStreams({base='',fetcher=fetch,api,now=Date.now}={}){
   let resumeAt=0;
   const identities=new Map(),remaining=()=>Math.max(0,resumeAt-now(),api?.cooldownRemaining?.()||0);
   return function open(path){
     const controller=new AbortController(),listeners=new Map();
-    let closed=false,reader,retry=3000,eventType='',data=[],eventId=identities.get(path)||'',buffer='',hasData=false,frameSize=0;
+    const leaseId=globalThis.crypto?.randomUUID?.(),requestPath=leaseId?path+(path.includes('?')?'&':'?')+'stream_lease='+leaseId:path;
+    let closed=false,reader,leaseTimer,renewing=false,retry=3000,eventType='',data=[],eventId=identities.get(path)||'',buffer='',hasData=false,frameSize=0;
     const stream={readyState:0,onmessage:null,onerror:null,
       addEventListener(type,listener){if(!listeners.has(type))listeners.set(type,new Set());listeners.get(type).add(listener);},
       removeEventListener(type,listener){listeners.get(type)?.delete(listener);},
-      close(){if(closed)return;closed=true;stream.readyState=2;controller.abort();reader?.cancel().catch(()=>{});}
+      close(){if(closed)return;closed=true;stream.readyState=2;clearInterval(leaseTimer);controller.abort();reader?.cancel().catch(()=>{});}
     };
     const emit=(type,event)=>{
       if(closed)return;
       for(const listener of [stream['on'+type],...(listeners.get(type)||[])])if(typeof listener==='function'){
         try{listener(event);}catch(error){globalThis.reportError?.(error);}
       }
+    };
+    const renewLease=async()=>{
+      if(closed||renewing||remaining()||stream.readyState!==1)return;
+      renewing=true;
+      try{
+        const options={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lease_id:leaseId}),
+          signal:AbortSignal.any([controller.signal,AbortSignal.timeout(5000)]),timeoutMs:5000};
+        const value=api?await api('/api/stream/lease',options):
+          (await readJSON(await fetcher(base+'/api/stream/lease',{...options,credentials:'same-origin',cache:'no-store',redirect:'error'}),{source:'Live updates',maximumBytes:1024})).data;
+        if(!closed&&value?.renewed!==true)throw new DataResponseError('Live updates need to reconnect.',{status:404,code:'STREAM_LEASE_EXPIRED'});
+      }catch(error){
+        if(closed)return;
+        if(error?.status===429&&Number.isFinite(error.retryAfterMs)&&error.retryAfterMs>0)resumeAt=Math.max(resumeAt,now()+error.retryAfterMs);
+        if([401,403,404].includes(error?.status)){
+          stream.readyState=2;error.retryAfterMs=Math.max(retry,remaining());emit('error',error);stream.close();
+        }
+      }finally{renewing=false;}
     };
     const line=value=>{
       if(value.length+frameSize>131072)throw new DataResponseError('Live update exceeded the frame limit.',{code:'STREAM_FRAME_TOO_LARGE'});
@@ -44,7 +63,7 @@ export function createBrowserStreams({base='',fetcher=fetch,api,now=Date.now}={}
         if(closed)return;
         const wait=remaining();
         if(wait)throw new DataResponseError('Live updates are waiting before reconnecting.',{status:429,code:'STREAM_RATE_LIMITED',retryAfterMs:wait});
-        const response=await fetcher(base+path,{headers:{Accept:'text/event-stream',...(eventId?{'Last-Event-ID':eventId}:{})},
+        const response=await fetcher(base+requestPath,{headers:{Accept:'text/event-stream',...(eventId?{'Last-Event-ID':eventId}:{})},
           credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal});
         if(closed){await response.body?.cancel();return;}
         if(response.status===429){
@@ -58,6 +77,7 @@ export function createBrowserStreams({base='',fetcher=fetch,api,now=Date.now}={}
           await response.body?.cancel();throw new DataResponseError('Live updates are unavailable. Quotes remain available.',{status:response.status,code:'STREAM_RESPONSE'});
         }
         stream.readyState=1;emit('open',{type:'open'});reader=response.body.getReader();
+        if(leaseId&&response.headers.get('x-stream-lease-ms')===String(STREAM_LEASE_MS))leaseTimer=setInterval(renewLease,STREAM_LEASE_HEARTBEAT_MS);
         const decoder=new TextDecoder();let first=true;
         while(!closed){
           const {value,done}=await reader.read();if(done)break;
@@ -75,6 +95,7 @@ export function createBrowserStreams({base='',fetcher=fetch,api,now=Date.now}={}
       }catch(error){
         if(!closed){stream.readyState=2;error.retryAfterMs=Math.max(error.retryAfterMs||retry,remaining());emit('error',error);}
       }finally{
+        clearInterval(leaseTimer);controller.abort();
         try{await reader?.cancel();}catch{}
         reader?.releaseLock();
       }
