@@ -233,7 +233,7 @@ test('requests are closed when disabled and reject cross-site or oversized input
   assert.equal(publicAccessPath('/api/access/manage/other'),false);
 });
 
-test('failed owner sign-ins are bounded by trusted client IP without locking out the owner',async()=>{
+test('owner sign-in admission blocks exhausted trusted IPs before checking any more codes',async()=>{
   const start=Date.parse('2026-11-11T12:10:00Z');
   const options={env:{...env,VERCEL:'1'},fetcher:async()=>assert.fail('owner sign-in must not reach storage')};
   const signIn=(code,{ip='192.0.2.91',now=start,forwarded='192.0.2.99'}={})=>handleAccessRequest(
@@ -250,8 +250,36 @@ test('failed owner sign-ins are bounded by trusted client IP without locking out
   assert.deepEqual(limited.headers.getSetCookie(),[]);
   assert.doesNotMatch(await limited.text(),/wrong|192\.0\.2/);
   const owner=await signIn(ownerCode);
-  assert.equal(owner.status,204);
-  assert.equal(hasAccessOwnerSession(new Headers({Cookie:cookiePair(owner.headers,'__Host-predictir-access-owner')}),options.env,start),true);
-  assert.equal((await signIn('wrong',{ip:'192.0.2.92'})).status,401);
-  assert.equal((await signIn('wrong',{now:start+60000})).status,401);
+  assert.equal(owner.status,429);
+  assert.deepEqual(owner.headers.getSetCookie(),[]);
+  const spoofed=await signIn(ownerCode,{forwarded:'198.51.100.1'});
+  assert.equal(spoofed.status,429);
+  assert.deepEqual(spoofed.headers.getSetCookie(),[]);
+  const unread=new Request(origin+'/api/access/manage/sign-in',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',
+    'X-Vercel-IP-Country':'US','X-Vercel-Forwarded-For':'192.0.2.91'},body:JSON.stringify({code:ownerCode})});
+  assert.equal((await handleAccessRequest(unread,'manage/sign-in',{...options,now:start})).status,429);
+  assert.equal(unread.bodyUsed,false);
+  const otherIP=await signIn(ownerCode,{ip:'192.0.2.92'});
+  assert.equal(otherIP.status,204);
+  assert.equal(hasAccessOwnerSession(new Headers({Cookie:cookiePair(otherIP.headers,'__Host-predictir-access-owner')}),options.env,start),true);
+  const reset=await signIn(ownerCode,{now:start+60000});
+  assert.equal(reset.status,204);
+  assert.equal(hasAccessOwnerSession(new Headers({Cookie:cookiePair(reset.headers,'__Host-predictir-access-owner')}),options.env,start+60000),true);
+});
+
+test('owner sign-in admission caps total attempts across trusted IPs before verifying a valid code',async()=>{
+  const start=Date.parse('2026-11-11T12:20:00Z');
+  const options={env:{...env,VERCEL:'1'},fetcher:async()=>assert.fail('owner sign-in must not reach storage')};
+  const signIn=(code,ip,now=start)=>handleAccessRequest(
+    new Request(origin+'/api/access/manage/sign-in',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',
+      'X-Vercel-IP-Country':'US','X-Vercel-Forwarded-For':ip},body:JSON.stringify({code})}),
+    'manage/sign-in',{...options,now});
+  for(let ip=1;ip<=30;ip++){
+    for(let attempt=0;attempt<10;attempt++)assert.equal((await signIn('x'.repeat(43),'198.51.100.'+ip)).status,401);
+  }
+  const capped=await signIn(ownerCode,'198.51.100.31');
+  assert.equal(capped.status,429);
+  assert.equal(capped.headers.get('retry-after'),'60');
+  assert.deepEqual(capped.headers.getSetCookie(),[]);
+  assert.equal((await signIn(ownerCode,'198.51.100.31',start+60000)).status,204);
 });
