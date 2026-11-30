@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chooseMarket, paperEntryFailure, readQuote, safeDiagnosticText, verifyAnswer } from '../tools/recruiter-check.mjs';
+import { chooseMarket, paperEntryFailure, readQuote, safeDiagnosticText, verifyAnswer, waitForActualCatalog } from '../tools/recruiter-check.mjs';
 
 test('failure diagnostics redact access links, contacts and long credentials', () => {
   const token = 'a'.repeat(64);
@@ -30,6 +30,31 @@ test('paper refusal diagnostics bound every visible message and redact private d
   assert.doesNotMatch(error.message, /example\.invalid|a{64}/);
   assert.match(error.message, /\[URL\].*\[EMAIL\].*\[TOKEN\]/);
   assert.ok(error.message.length <= 1024);
+});
+
+test('catalog fixture uses an already available actual snapshot without issuing another retry', async () => {
+  const catalog = {category:'weather',markets:[{ticker:'SYNTHETIC-TEST-ROW'}]};
+  const result = await waitForActualCatalog({read:async()=>({catalog}),retry:()=>assert.fail('Available catalog was retried'),wait:()=>assert.fail('Available catalog waited')});
+  assert.equal(result,catalog);
+});
+
+test('catalog fixture respects a disabled retry throughout the server wait before requesting recovery', async () => {
+  const catalog = {category:'weather',markets:[{ticker:'SYNTHETIC-TEST-ROW'}]};
+  let time=0,recovered=false;const retries=[];
+  const result = await waitForActualCatalog({now:()=>time,read:async()=>({catalog:recovered?catalog:null,retryEnabled:time>=60000}),retry:async()=>{retries.push(time);recovered=true;},wait:async delay=>{time+=delay;}});
+  assert.equal(result,catalog);assert.deepEqual(retries,[60000]);
+});
+
+test('catalog fixture cannot turn an empty or unavailable catalog into a successful precondition', async () => {
+  let time=0,retries=0;
+  await assert.rejects(waitForActualCatalog({now:()=>time,timeoutMs:1000,read:async()=>({catalog:{markets:[]},retryEnabled:true}),retry:async()=>{retries++;},wait:async delay=>{time+=delay;}}),/catalog did not become available/);
+  assert.equal(time,1000);assert.equal(retries,2);
+});
+
+test('catalog fixture times out without clicking an unavailable retry or retrying before a long deadline', async () => {
+  let time=0;
+  await assert.rejects(waitForActualCatalog({now:()=>time,timeoutMs:125000,read:async()=>({retryEnabled:time>=180000}),retry:()=>assert.fail('Retry happened before the server deadline'),wait:async delay=>{time+=delay;}}),/catalog did not become available/);
+  assert.equal(time,125000);
 });
 
 const row = (ticker, yes = '48.50¢', no = '52¢') => ({ ticker, yes, no });
