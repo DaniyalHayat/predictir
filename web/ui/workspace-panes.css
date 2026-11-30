@@ -1,0 +1,105 @@
+.workspace .market-row h2 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: clip;
+  overflow-wrap: anywhere;
+}
+.workspace .row-event {
+  overflow: clip;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace .contract-summary {
+  flex: 0 0 auto;
+  block-size: var(--pane-size, clamp(200px, 46dvh, 390px));
+  max-block-size: calc(100% - 228px);
+  min-block-size: 140px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  container: contract-summary / inline-size;
+}
+.workspace .contract-summary .contract-heading { padding-block: 10px; }
+.workspace .contract-heading h2 {
+  font-size: clamp(1.25rem, 1rem + .8vw, 1.85rem);
+  line-height: 1.35;
+  margin-block: 9px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: clip;
+  overflow-wrap: anywhere;
+}
+.workspace .contract-identity { flex-wrap: wrap; gap: 8px 16px; }
+.workspace .contract-links { flex-wrap: wrap; }
+.workspace .contract-event { margin-block: 5px; font-size: 13px; }
+.workspace .contract-schedule { margin-block: 5px; }
+.workspace .quote-strip { padding-block: 8px; }
+.workspace .quote-comparison { padding-block: 10px; gap: 10px 14px; }
+.workspace .contract-summary .probability-card { padding: 8px; gap: 5px; }
+.workspace .contract-summary .probability-outcome > strong { font-size: 20px; margin-block: 2px 4px; }
+.workspace .contract-summary .probability-caption { line-height: 1.5; }
+.workspace .probability-caption { max-inline-size: 90ch; }
+.full-contract-title { font-size: 12px; color: var(--muted); margin-block: 6px; }
+.full-contract-title summary { cursor: pointer; }
+.full-contract-title p { color: var(--ink); overflow-wrap: anywhere; }
+.paper-panel { container: paper-entry / inline-size; }
+.paper-panel > .section-title { margin-block-end: 8px; }
+.paper-panel > .muted { margin-block: 4px 12px; }
+@container paper-entry (inline-size > 620px) {
+  .paper-entry-form { display: grid; grid-template-columns: 140px minmax(0, 1fr) auto; align-items: end; gap: 8px 12px; }
+  .paper-entry-form .segmented { grid-column: 1; grid-row: 1; margin: 0; }
+  .paper-entry-form .field-grid { grid-column: 2; grid-row: 1; margin: 0; }
+  .paper-entry-form .toolbar { grid-column: 3; grid-row: 1; margin: 0; }
+  .paper-entry-form .toolbar button { white-space: nowrap; }
+  .paper-entry-form > :is(.footnote, .notice) { grid-column: 1 / -1; margin-block: 0; }
+}
+.pane-resize {
+  flex: 0 0 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  background: var(--page);
+  color: var(--muted);
+  user-select: none;
+  z-index: 1;
+}
+.pane-resize-horizontal { cursor: col-resize; }
+.pane-resize-vertical { cursor: row-resize; min-block-size: 9px; }
+.pane-resize span { border-radius: 3px; background: var(--line); }
+.pane-resize-horizontal span { inline-size: 3px; block-size: 38px; }
+.pane-resize-vertical span { inline-size: 38px; block-size: 3px; }
+.pane-resize:hover span, .pane-resize:focus-visible span { background: var(--accent); }
+.pane-resize:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (min-width: 761px) {
+  .workspace .market-list { width: auto; flex-basis: var(--pane-size, var(--catalog-default, 340px)); max-inline-size: calc(100% - 428px); }
+  .workspace[data-layout=analysis] .market-list { --catalog-default: 275px; }
+  .workspace[data-layout=wide-list] .market-list { --catalog-default: 410px; }
+}
+@media (min-width: 761px) and (max-width: 1090px) {
+  .workspace .market-list { --catalog-default: 290px; }
+}
+@container contract-summary (inline-size < 560px) {
+  .contract-summary .quote-comparison { grid-template-columns: minmax(0, 1fr); }
+  .contract-summary .contract-identity code { font-size: 11px; }
+}
+@media (max-width: 760px) {
+  .pane-resize-horizontal { display: none; }
+  .workspace .contract-summary { block-size: var(--pane-size, auto); max-block-size: 38dvh; min-block-size: 120px; }
+  .workspace .contract-summary .contract-heading { padding-block-start: 10px; }
+  .workspace .contract-summary .contract-heading h2 { font-size: 1.35rem; }
+  .workspace .contract-summary .quote-comparison { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workspace .contract-summary .probability-pair { gap: 6px; }
+}
+@media (max-height: 520px) {
+  .workspace { height: auto; overflow: visible; }
+  .workspace .main-workspace { min-block-size: 600px; }
+  .workspace .workspace-columns { min-block-size: 440px; }
+  .workspace .market-list { block-size: 440px; }
+  .workspace .contract-panel { block-size: 600px; }
+}
+.workspace { min-block-size: 0; min-height: 0; }

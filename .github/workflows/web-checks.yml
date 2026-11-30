@@ -78,6 +78,31 @@ jobs:
         env:
           NODE_ENV: production
           NEXT_TELEMETRY_DISABLED: '1'
+      - name: Prepare isolated browser tooling
+        timeout-minutes: 3
+        run: |
+          npm install --prefix "$RUNNER_TEMP/predictir-browser" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright@1.61.1
+          if command -v google-chrome >/dev/null; then
+            echo 'PREDICTIR_CANARY_BROWSER=chrome' >> "$GITHUB_ENV"
+          else
+            "$RUNNER_TEMP/predictir-browser/node_modules/.bin/playwright" install --only-shell chromium
+          fi
+      - name: Check workspace resizing and long-contract navigation
+        timeout-minutes: 3
+        env:
+          PREDICTIR_PLAYWRIGHT_DIR: ${{ runner.temp }}/predictir-browser
+          PREDICTIR_SHARE_ACCESS: '0'
+        run: |
+          cp -R public .next/standalone/public
+          cp -R .next/static .next/standalone/.next/static
+          HOSTNAME=127.0.0.1 PORT=3017 node .next/standalone/server.js > "$RUNNER_TEMP/layout-next.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 45); do
+            if curl --fail --silent http://127.0.0.1:3017/ > /dev/null; then break; fi
+            sleep 1
+          done
+          node tools/workspace-layout-check.mjs
       - name: Bundle cloud server and public frontend
         run: node tools/build_cloud.mjs && python tools/package_cloud.py
       - name: Check typed sizing and CMS persistence

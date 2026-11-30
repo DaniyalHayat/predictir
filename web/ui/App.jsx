@@ -7,6 +7,8 @@ import {api,openEventStream,cents,count,dollars,percent,dateLabel} from './api.m
 import {initialSelection,selectionReducer,contractTitle,contractExchangeURL,refreshMarketRows} from './selection';
 import {readLinkedMarket} from './market-navigation.mjs';
 import QuoteComparison from './QuoteComparison';
+import PaneResize from './PaneResize';
+import ContractResearchReading from './ContractResearchReading';
 import Modal from './Modal';
 import useOpinions from './useOpinions.jsx';
 import Appearance from './Appearance.jsx';
@@ -14,7 +16,7 @@ import {appearance,DEFAULT_PREFERENCES,PREFERENCE_KEY} from './preferences';
 import {migratePredictirStorage} from './storage-migration.mjs';
 import {mergeResearchRefresh,researchRefreshDelay} from './research-state';
 import {researchScreenOpinion,screenFreshness} from './screen-freshness';
-import ContractNews,{ReadMode,ReadText} from './ContractNews.jsx';
+import ContractNews,{ReadMode} from './ContractNews.jsx';
 import useAccount,{toggleSavedMarket} from './useAccount.jsx';
 import {CONTRACT_TABS,moveContractTab} from './contract-tabs';
 import {assistantContext} from '../lib/workspace/assistant-context.mjs';
@@ -23,6 +25,7 @@ import usePositionReviews from './usePositionReviews.jsx';
 import './workspace.css';
 import './execution-lab.css';
 import './position-review.css';
+import './workspace-panes.css';
 
 function locationMarket() {
   const matches=new URLSearchParams(window.location.search).getAll('market');
@@ -75,7 +78,7 @@ const MarketRow=memo(function MarketRow({row,selected,opinion,onSelect,onResearc
     :count(row.volume_24h)+' 24h contracts';
   return <div className={'market-row '+(selected?'selected':'')} data-market-ticker={row.ticker}>
     <button className="market-select" data-analytics-market={row.ticker} data-analytics-category={row.category} onClick={()=>onSelect(row)} aria-label={'Open '+contractTitle(row)} aria-current={selected?'true':undefined}>
-      <div><span className="row-series">{row.series||row.ticker.split('-')[0]}</span><h2>{contractTitle(row)}</h2>{row.event_ticker&&<small className="row-event">Event {row.event_ticker}</small>}<small>{activity} · closes {dateLabel(row.close_time)}</small></div>
+      <div><span className="row-series">{row.series||row.ticker.split('-')[0]}</span><h2 title={contractTitle(row)}>{contractTitle(row)}</h2>{row.event_ticker&&<small className="row-event">Event {row.event_ticker}</small>}<small>{activity} · closes {dateLabel(row.close_time)}</small></div>
       <div className="row-prices" title={observed?'Kalshi order book observed '+new Date(observed).toLocaleString():undefined}><strong>{cents(livePrices?livePrices.yes:listPrice(row.yes_ask))}</strong><span>{cents(livePrices?livePrices.no:listPrice(noAsk))}</span></div>
     </button>
     <button className="row-opinion" onClick={()=>onResearch(row)} title={opinion?.reason||'Open the research view for model coverage and evidence gaps.'} aria-label={'Research view for '+contractTitle(row)+(side?': '+side:'')}>
@@ -104,25 +107,7 @@ function PricePath({signal,now}){
       <p className="muted">{signal.reason||'Waiting for a recent candle before showing the next-minute estimate.'}</p>}</section>;
 }
 function ResearchReading({value,evidence,long,stale}){
-  const forecast=value.forecast,validation=forecast?.validation,coverage=value.extensions?.sports?.coverage;
-  const analysis=long?(value.analysis?.long_read||evidence?.long_read||value.evidence?.long_read):(value.analysis?.summary||evidence?.summary||value.evidence?.summary);
-  if(analysis)return <div className="reading-copy"><ReadText value={analysis}/></div>;
-  const reason=stale?'The inputs are being refreshed. Recheck the current research before relying on the displayed figures.':
-    value.decision?.reasons?.[0]||forecast?.reason||value.opinion?.reason;
-  const otherReasons=[...new Set(value.decision?.reasons||[])].filter(row=>row!==reason).slice(0,4);
-  const qualified=Number.isFinite(forecast?.probability)&&!stale;
-  return <section className="reading-copy" aria-label="Analysis explanation">
-    <h4>{long?'How to read the result':'What drove this view'}</h4>
-    {reason&&<p>{reason}</p>}
-    {qualified&&<p>{forecast.model_name||'The independent model'} estimates the contract outcome. Paper entry also depends on the quoted price, fees and the available depth.</p>}
-    {long&&<>{otherReasons.map(row=><p key={row}>{row}</p>)}
-      {value.model_selection?.reason&&<p>{value.model_selection.reason}</p>}
-      {validation?.reason&&validation.reason!==reason&&!otherReasons.includes(validation.reason)&&<p>{validation.reason}</p>}
-      {coverage?.partial&&<p>{Number.isFinite(coverage.schedules_expected)&&Number.isFinite(coverage.schedules_returned)?`The source returned ${count(coverage.schedules_returned)} of ${count(coverage.schedules_expected)} requested schedules.`:'Schedule coverage is incomplete.'} Missing games stay out of the matchup history.</p>}
-      {value.decision?.validation_note&&<p>{value.decision.validation_note}</p>}
-      <p>Compare the settlement rule and its named source with the inputs to the estimate. Quoted depth can change before a hypothetical fill.</p>
-    </>}
-  </section>;
+  return <ContractResearchReading value={value} evidence={evidence} long={long} stale={stale}/>;
 }
 function Research({value,loading,onAssistant,onPaper,onModelEvidence,history,now,compact=false}) {
   const [readMode,setReadMode]=useState('summary'),[loadedEvidence,setLoadedEvidence]=useState(null);
@@ -429,7 +414,7 @@ export default function App({paperWorkspace=false,privateControls=<></>}={}) {
       {reviews.alerts.length>0&&<div aria-label="Paper position alerts" role="status">{reviews.alerts.map(alert=><div className="position-alert" key={alert.id}>
         <strong>Paper SELL signal</strong><span>{alert.title} · {alert.reason}</span><button className="text-button" onClick={()=>setView('portfolio')}>My Trades</button>
         <button className="text-button" onClick={()=>reviews.dismiss(alert.id)}>Dismiss</button></div>)}</div>}
-      {view==='ranked'?<Recommendations category={category==='discover'?'sports':category} categoryName={category==='discover'?'Sports':categories.find(row=>row[0]===category)?.[1]} model={preferences.model} onOpen={openRecommendation}/>:view==='portfolio'?<Portfolio paperLedger={paperLedger} reviews={reviews} onOpen={openFromWorkspace} onMarkets={()=>setView('markets')} clock={clock} model={preferences.model} theme={preferences.theme}/>:<div className="workspace-columns"><section className="market-list" aria-label="Market list">
+      {view==='ranked'?<Recommendations category={category==='discover'?'sports':category} categoryName={category==='discover'?'Sports':categories.find(row=>row[0]===category)?.[1]} model={preferences.model} onOpen={openRecommendation}/>:view==='portfolio'?<Portfolio paperLedger={paperLedger} reviews={reviews} onOpen={openFromWorkspace} onMarkets={()=>setView('markets')} clock={clock} model={preferences.model} theme={preferences.theme}/>:<div className="workspace-columns"><section className="market-list" id="market-catalog" aria-label="Market list">
         <div className="market-list-heading">
           <div><h1>{listLabel}</h1><span role="status">{listLoading?'Loading contracts…':`${filtered.length} ${filtered.length===1?'contract':'contracts'}`}</span></div>
           <button className="icon-button" aria-label={isDiscovery?'Shuffle markets':'Refresh market list'} title={isDiscovery?'Shuffle markets':'Refresh market list'} disabled={listLoading||catalogRetrySeconds>0} aria-disabled={listLoading||catalogRetrySeconds>0} onClick={retryCatalog}><RefreshCw size={17} className={listLoading?'spin':''}/></button>
@@ -449,10 +434,14 @@ export default function App({paperWorkspace=false,privateControls=<></>}={}) {
         </div>
         <div className="list-footer" title={`${coverage?.scope||'Catalog snapshot'} Checked ${dateLabel(coverage?.as_of)}.`}><span className="status-dot"/>{quotesExpired?'Quotes need refresh':coverage?.stale?'Showing last snapshot':isDiscovery?'Kalshi book quotes':'Catalog snapshot'}{coverage?.partial&&<span>Partial coverage</span>}<button className="text-button" onClick={openSources}>Coverage</button></div>
       </section>
+      <PaneResize key={preferences.layout} paneId="market-catalog" label="Market list width" minimum={240} maximum={520} reserve={428} preference={preferences.layout}/>
       <section className="contract-panel" id="contract-content" aria-label="Selected contract">{market?<>
-        <div className="contract-heading"><button className="mobile-back text-button" onClick={showMarkets}><ArrowLeft size={16}/>Markets</button><div className="contract-meta"><span>{categories.find(c=>c[0]===market.category)?.[1]||listLabel}</span><span>Trading closes {dateLabel(market.close_time)}</span></div><h2 data-testid="selected-title">{contractTitle(market)}</h2>{eventTitle&&eventTitle!==contractTitle(market)&&<p className="contract-event" data-testid="selected-event">{eventTitle}</p>}{scheduledAt&&Number.isFinite(Date.parse(scheduledAt))&&<p className="contract-schedule">Scheduled <time dateTime={scheduledAt}>{new Date(scheduledAt).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'})}</time></p>}<div className="contract-identity"><code data-testid="selected-ticker">{market.ticker}</code><div className="contract-links"><button className="text-button save-market" aria-pressed={account.watchlist.includes(market.ticker)} disabled={account.status!=='ready'} onClick={()=>{try{toggleSavedMarket(market.ticker);}catch(error){setNavigationError(error.message);}}}><Bookmark size={13}/>{account.watchlist.includes(market.ticker)?'Saved':'Save'}</button><a href={contractExchangeURL(market,selectedResearch?.series)} target="_blank" rel="noreferrer">View exchange <ArrowUpRight size={13}/></a></div></div></div>
+        <div className="contract-summary" id="contract-summary">
+        <div className="contract-heading"><button className="mobile-back text-button" onClick={showMarkets}><ArrowLeft size={16}/>Markets</button><div className="contract-meta"><span>{categories.find(c=>c[0]===market.category)?.[1]||listLabel}</span><span>Trading closes {dateLabel(market.close_time)}</span></div><h2 data-testid="selected-title">{contractTitle(market)}</h2>{contractTitle(market).length>130&&<details className="full-contract-title"><summary>Read full contract title</summary><p>{contractTitle(market)}</p></details>}{eventTitle&&eventTitle!==contractTitle(market)&&<p className="contract-event" data-testid="selected-event">{eventTitle}</p>}{scheduledAt&&Number.isFinite(Date.parse(scheduledAt))&&<p className="contract-schedule">Scheduled <time dateTime={scheduledAt}>{new Date(scheduledAt).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'})}</time></p>}<div className="contract-identity"><code data-testid="selected-ticker">{market.ticker}</code><div className="contract-links"><button className="text-button" onClick={()=>{setPaperPreset(null);setTab('paper');}}>Paper trade <ArrowUpRight size={13}/></button><button className="text-button save-market" aria-pressed={account.watchlist.includes(market.ticker)} disabled={account.status!=='ready'} onClick={()=>{try{toggleSavedMarket(market.ticker);}catch(error){setNavigationError(error.message);}}}><Bookmark size={13}/>{account.watchlist.includes(market.ticker)?'Saved':'Save'}</button><a href={contractExchangeURL(market,selectedResearch?.series)} target="_blank" rel="noreferrer">View exchange <ArrowUpRight size={13}/></a></div></div></div>
         <div className="quote-strip"><div><small>YES ask</small><strong className="yes-price">{cents(ask)}</strong></div><div><small>NO ask</small><strong className="no-price">{bid===null?'—':cents(1-bid)}</strong></div><div><small>YES spread</small><strong>{bid===null||ask===null?'—':cents(ask-bid)}</strong></div><button className="stream-state" onClick={()=>setPaused(v=>!v)} aria-pressed={paused}><span className={'status-dot '+(age===null||age>90||paused||closed?'delayed':'')}/><span>{closed?'Closed':paused?'Stream paused':streamStatus}<small>{age===null?'Waiting for quote':`${age}s since observation`}</small></span><ChevronDown size={14}/></button></div>
         <QuoteComparison bid={bid} ask={ask} age={age} forecast={selectedResearch?.forecast} stale={Boolean(selectedOpinion?.stale)} loading={researchLoading}/>
+        </div>
+        <PaneResize paneId="contract-summary" label="Contract summary height" axis="vertical" minimum={140} maximum={500} reserve={228}/>
         {selection.error&&<div className="notice error" role="alert">{selection.error}</div>}
         <div className="contract-tabs"><div className="contract-tab-list" role="tablist" aria-label="Contract details">{CONTRACT_TABS.map(([id,label])=><button key={id} id={'contract-tab-'+id} role="tab" aria-selected={tab===id} aria-controls="contract-tabpanel" tabIndex={tab===id?0:-1} onKeyDown={event=>{const next=moveContractTab(id,event.key);if(next){event.preventDefault();setTab(next);document.getElementById('contract-tab-'+next)?.focus();}}} onClick={()=>setTab(id)}>{label}{id==='research'&&researchLoading&&<Loader2 size={12} className="spin"/>}</button>)}</div><button className="ask-button" onClick={()=>assistantLaunch?setAssistant(false):openAssistant()} aria-expanded={Boolean(assistantLaunch)} aria-label="Ask why about this contract"><MessageSquare size={15}/><span>Ask why</span></button></div>
         <div className="contract-scroll" key={market.ticker} id="contract-tabpanel" role="tabpanel" aria-labelledby={'contract-tab-'+tab} tabIndex={0}>
@@ -462,7 +451,7 @@ export default function App({paperWorkspace=false,privateControls=<></>}={}) {
           {tab==='execution'&&<ExecutionLab key={market.ticker+'#'+preferences.model} market={market} book={book} fees={selection.fees} clock={clock} closed={closed} onRefreshDepth={refreshExecutionBook} model={preferences.model} initialControls={executionContext?.ticker===market.ticker?executionContext.controls:null} onControlsChange={controls=>setExecutionContext({ticker:market.ticker,controls})} onAssistant={askExecution} paperWorkspace={paperWorkspace}/>}
           {tab==='rules'&&<><div className="section-title"><h3>Settlement rules</h3><AskWhy panel="rules" onAsk={askPanel} label="settlement rules"/></div><p className="rule-text">{market.rules_primary||'No primary rule text was returned. Inspect the exchange contract.'}</p>{market.rules_secondary&&<details className="method"><summary>Secondary rules</summary><p>{market.rules_secondary}</p></details>}<dl className="definition-list"><div><dt>Trading close</dt><dd>{dateLabel(market.close_time)}</dd></div><div><dt>Expected expiration</dt><dd>{dateLabel(market.expected_expiration_time)}</dd></div><div><dt>Status / outcome</dt><dd>{market.status||'Unknown'} / {market.result||'Unsettled'}</dd></div></dl><div className="section-title"><h3>Source records</h3><AskWhy panel="sources" onAsk={askPanel} label="source records"/></div><SourceRows sources={selectedResearch?.sources||[]}/><p className="footnote">Close, expiration and settlement are separate events. Source timestamps and missing evidence remain visible.</p></>}
         </div></>:<div className="contract-placeholder"><Activity size={28}/><h2>Select a contract</h2><p>Its rules, prices and analysis will appear here.</p></div>}</section>
-      {assistantLaunch&&<Assistant key={assistantLaunch.id} market={market} book={book} fees={selection.fees} research={selectedResearch} history={history} model={assistantLaunch.model} launch={assistantLaunch} generativeFollowUps={!paperWorkspace} onClose={()=>setAssistant(false)}/>}
+      {assistantLaunch&&<Assistant key={assistantLaunch.id} market={market} book={book} fees={selection.fees} research={selectedResearch} history={history} model={assistantLaunch.model} launch={assistantLaunch} generativeFollowUps={true} onClose={()=>setAssistant(false)}/>}
       </div>}
     </main>
     {journal&&<Journal onClose={()=>setJournal(false)}/>}
