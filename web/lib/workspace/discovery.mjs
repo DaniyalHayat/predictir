@@ -1,5 +1,5 @@
 import {batchBooks,bookMetrics,normalizeMarket,number,request,validateTicker} from '../live.mjs';
-import {inferCategory} from './catalog.mjs';
+import {inferCategory,inferResearchFamily} from './catalog.mjs';
 
 const DAY_MS=24*60*60*1000;
 const SAMPLE_SIZE=20;
@@ -8,6 +8,8 @@ const MAX_BOOK_AGE_MS=30000;
 const MIN_TRADED_CONTRACTS=250;
 const MIN_DEPTH_CONTRACTS=20;
 const MAX_SPREAD_CENTS=8;
+const MAX_LISTING_PAGES=3;
+const SPORTS_MODEL_SERIES=new Set(['KXNBAGAME','KXNFLGAME','KXEPLGAME']);
 
 export function quoteWithinDiscoveryWindow(closeTime,midpoint,now){
   const remaining=Date.parse(closeTime)-now;
@@ -27,6 +29,10 @@ function liquidityScore(volume,bidSize,askSize,spread){
   const activity=1+Math.log1p(Math.max(0,volume));
   const depth=Math.log1p(Math.max(0,Math.min(bidSize,askSize)));
   return activity*depth/(1+Math.max(0,spread??100));
+}
+
+function researchWeight(row){
+  return row.research_family?2:1;
 }
 
 async function collectMarkets(getter,now){
@@ -56,21 +62,43 @@ async function collectMarkets(getter,now){
   const tapeRank=({amount,trades})=>Math.log1p(amount)*Math.sqrt(trades);
   const tickers=[...amounts].sort((a,b)=>tapeRank(b[1])-tapeRank(a[1])).slice(0,144).map(([ticker])=>ticker);
   const observed=new Map();
-  await read(batches(tickers,48).map(async group=>{
-    const expected=new Set(group);
-    const response=await getter('/markets',{tickers:group.join(','),status:'open',limit:String(group.length)});
+  function observe(response,expected){
     for(const market of response.data.markets){
-      if(!expected.has(market.ticker)||!['active','open'].includes(market.status)||!(Date.parse(market.close_time)>now()))continue;
+      try{validateTicker(market.ticker);}catch{continue;}
+      if(expected&&!expected.has(market.ticker)||market.mve_collection_ticker||
+        market.mve_selected_legs!=null&&(!Array.isArray(market.mve_selected_legs)||market.mve_selected_legs.length)||
+        !['active','open'].includes(market.status)||!(Date.parse(market.close_time)>now()))continue;
       const series=(market.event_ticker||market.ticker).split('-')[0];
       const category=inferCategory(market);
       const row={...normalizeMarket(market,category,series,response.source_url),status:market.status,category,
+        research_family:inferResearchFamily(market.ticker)||(SPORTS_MODEL_SERIES.has(market.ticker.split('-')[0])?'sports':null),
         yes_sub_title:market.yes_sub_title||market.subtitle||'',volume_as_of:response.as_of,
-        sampled_trade_contracts:amounts.get(market.ticker).amount};
+        sampled_trade_contracts:amounts.get(market.ticker)?.amount||0};
       const volume=Math.max(row.volume_24h,row.sampled_trade_contracts);
       if(volume<MIN_TRADED_CONTRACTS)continue;
-      observed.set(row.ticker,{row,score:liquidityScore(volume,number(market.yes_bid_size_fp),number(market.yes_ask_size_fp),row.spread_cents)});
+      observed.set(row.ticker,{row,score:researchWeight(row)*
+        liquidityScore(volume,number(market.yes_bid_size_fp),number(market.yes_ask_size_fp),row.spread_cents)});
     }
+  }
+  await read(batches(tickers,48).map(async group=>{
+    const response=await getter('/markets',{tickers:group.join(','),status:'open',mve_filter:'exclude',limit:String(group.length)});
+    observe(response,new Set(group));
   }));
+  let listingPages=0,listingTruncated=false;
+  if(observed.size<SAMPLE_SIZE+10&&!failures.some(error=>error.upstream_status===429)){
+    let cursor;
+    const seenCursors=new Set();
+    while(listingPages<MAX_LISTING_PAGES){
+      const [response]=await read([getter('/markets',{status:'open',mve_filter:'exclude',limit:'1000',...(cursor?{cursor}:{})})],false);
+      listingPages++;
+      if(!response)break;
+      observe(response);
+      listingTruncated=Boolean(response.data.cursor);
+      if(observed.size>=60||!listingTruncated||seenCursors.has(response.data.cursor))break;
+      cursor=response.data.cursor;
+      seenCursors.add(cursor);
+    }
+  }
   const ranked=[...observed.values()].sort((a,b)=>b.score-a.score).map(entry=>entry.row);
   const markets=[];
   let booksChecked=0;
@@ -96,13 +124,14 @@ async function collectMarkets(getter,now){
   }
   if(!markets.length&&failures.length)throw failures.find(error=>error.upstream_status===429)||failures[0];
   return {category:'discover',markets,as_of:new Date(now()).toISOString(),
-    coverage:{trade_snapshots:tape.length,tickers_checked:tickers.length,books_checked:booksChecked},
-    partial:failures.length>0,scope:'Sampled from recent trades with at least 250 contracts traded, 20 contracts within 2¢ on both sides, and at most an 8¢ spread.'};
+    coverage:{trade_snapshots:tape.length,tickers_checked:tickers.length,books_checked:booksChecked,
+      regular_listing_pages:listingPages,regular_listing_truncated:listingTruncated},
+    partial:failures.length>0,scope:'Regular contracts sampled from recent trades and bounded open-market listings, with preference for existing research families. At least 250 contracts traded, 20 contracts within 2¢ on both sides, and at most an 8¢ spread. Research coverage does not guarantee an available forecast.'};
 }
 
 function sampleMarkets(markets,random){
   const ranked=markets.map(row=>({row,key:-Math.log(1-random())/
-    liquidityScore(Math.max(row.volume_24h,row.sampled_trade_contracts),row.bid_depth_2c,row.ask_depth_2c,row.spread_cents)})).sort((a,b)=>a.key-b.key);
+    (researchWeight(row)*liquidityScore(Math.max(row.volume_24h,row.sampled_trade_contracts),row.bid_depth_2c,row.ask_depth_2c,row.spread_cents))})).sort((a,b)=>a.key-b.key);
   const events=new Set(),selected=[],remaining=[];
   for(const {row} of ranked){
     const event=row.event_ticker||row.ticker;
