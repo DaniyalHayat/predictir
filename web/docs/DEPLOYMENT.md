@@ -24,6 +24,8 @@ With private sharing enabled, Vercel and Railway can also share an independent, 
 
 **Preview browser check** runs from GitHub-hosted Chromium. Open the workflow in [Actions](https://github.com/DaniyalHayat/predictir/actions/workflows/recruiter-check.yml) and choose a host to run it on demand. The run summary shows gate status, authenticated success and timing by action for a fresh and a reused browser. Rolling 30-day summaries omit p95 below 20 samples and p99 below 100. The monitor stores numeric timings and outcomes and exercises a guest paper ledger in its own browser.
 
+Enable **extended** for desktop history and reload, keyboard controls, appearance, separate-browser isolation and paper exits. It also injects a catalog failure inside the test browser, then checks recovery against the actual endpoint. Linked-contract recovery honors rate-limit waits; no exchange orders are placed.
+
 ### Preview access alerts
 
 On iPhone, open `/access/manage` in Safari, add it to the Home Screen, and open the new icon. Sign in with the owner code and select **Enable alerts on this device**. The alert opens the private queue, where a signed-in owner can approve or decline with one tap. The original visible browser checks for an update every five seconds for the first minute and every 15 seconds afterward.
