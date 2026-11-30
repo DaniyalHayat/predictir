@@ -26,11 +26,13 @@ export default function usePaperLedger(){
   }
   async function commit(updater){
     const api=engine||await loadEngine();
-    const write=()=>{assertPaperSession();const next=updateStoredLedger(api,localStorage,updater,latest.current);latest.current=next;setLedger(next);queueOwnerSave(next);window.dispatchEvent(new Event(PAPER_EVENT));return next;};
+    let rejectedUpdate=false;
+    const checkedUpdate=(...args)=>{try{return updater(...args);}catch(error){rejectedUpdate=true;throw error;}};
+    const write=()=>{assertPaperSession();const next=updateStoredLedger(api,localStorage,checkedUpdate,latest.current);latest.current=next;setLedger(next);queueOwnerSave(next);window.dispatchEvent(new Event(PAPER_EVENT));return next;};
     try{
       if(navigator.locks?.request)return await navigator.locks.request(PAPER_LOCK,write);
       const pending=localWrites.then(write);localWrites=pending.catch(()=>{});return await pending;
-    }catch(error){setStorageError('The paper update could not be saved. No successful paper execution is assumed.');throw error;}
+    }catch(error){if(!rejectedUpdate)setStorageError('The paper update could not be saved. No successful paper execution is assumed.');throw error;}
   }
   const adjustCash=(action,amount)=>commit(current=>adjustPaperCash(current,action,amount,{id:crypto.randomUUID()}));
   return {engine,ledger,bankroll,adjustCash,commit,storageError,retry,retrying};
