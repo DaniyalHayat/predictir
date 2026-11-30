@@ -60,6 +60,56 @@ test('stream lease renewal rejects declared and chunked bodies above 256 bytes b
   assert.equal(cancelled,true);assert.ok(pulls<=4);assert.equal(calls,0);
 });
 
+test('the proxy deadline cancels a trickling lease body without awaiting its cancellation hook',async t=>{
+  environment(t);let forwarded=0,cancelled=0;
+  const body=new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode('{'));},cancel(){cancelled++;return new Promise(()=>{});}});
+  const incoming=new Request('https://predictir.dev/api/stream/lease',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body,duplex:'half'});
+  const keepAlive=setTimeout(()=>{},1000);t.after(()=>clearTimeout(keepAlive));
+  const response=await proxyBackend(incoming,['stream','lease'],{jsonTimeoutMs:25,fetcher:async()=>{forwarded++;return Response.json({renewed:true});}});
+  assert.equal(response.status,503);assert.equal(cancelled,1);assert.equal(forwarded,0);
+});
+
+test('incoming lease reading and the upstream request share one deadline',async t=>{
+  environment(t);let timer,forwarded=0;
+  const body=new ReadableStream({start(controller){timer=setTimeout(()=>{controller.enqueue(new TextEncoder().encode('{}'));controller.close();},15);},cancel(){clearTimeout(timer);}});
+  t.after(()=>clearTimeout(timer));
+  const incoming=new Request('https://predictir.dev/api/stream/lease',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body,duplex:'half'});
+  const keepAlive=setTimeout(()=>{},1000);t.after(()=>clearTimeout(keepAlive));
+  const response=await proxyBackend(incoming,['stream','lease'],{jsonTimeoutMs:40,fetcher:async(_url,{signal})=>{
+    forwarded++;
+    signal.throwIfAborted();
+    await new Promise((resolve,reject)=>{const timeout=setTimeout(resolve,30);signal.addEventListener('abort',()=>{clearTimeout(timeout);reject(signal.reason);},{once:true});});
+    return Response.json({renewed:true});
+  }});
+  assert.equal(response.status,503);assert.equal(forwarded,1);
+});
+
+test('disconnecting while the proxy reads a lease body cancels it before forwarding',async t=>{
+  environment(t);const controller=new AbortController();let cancelled=0,forwarded=0;
+  const body=new ReadableStream({cancel(){cancelled++;}});
+  const incoming=new Request('https://predictir.dev/api/stream/lease',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body,duplex:'half',signal:controller.signal});
+  const response=proxyBackend(incoming,['stream','lease'],{fetcher:async()=>{forwarded++;return Response.json({renewed:true});}});
+  controller.abort();assert.equal((await response).status,503);assert.equal(cancelled,1);assert.equal(forwarded,0);
+});
+
+test('an already disconnected lease request cancels its unread body before forwarding',async t=>{
+  environment(t);const controller=new AbortController();let cancelled=0,forwarded=0;controller.abort();
+  const body=new ReadableStream({cancel(){cancelled++;}});
+  const incoming=new Request('https://predictir.dev/api/stream/lease',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body,duplex:'half',signal:controller.signal});
+  const response=await proxyBackend(incoming,['stream','lease'],{fetcher:async()=>{forwarded++;return Response.json({renewed:true});}});
+  assert.equal(response.status,503);assert.equal(cancelled,1);assert.equal(forwarded,0);
+});
+
+test('SSE routes reject uploads before reading their bodies or forwarding requests',async t=>{
+  environment(t);let forwarded=0;
+  for(const path of [['stream'],['portfolio','stream']]){
+    const incoming=new Request('https://predictir.dev/api/'+path.join('/'),{method:'POST',headers,body:new ReadableStream(),duplex:'half'});
+    const response=await proxyBackend(incoming,path,{fetcher:async()=>{forwarded++;return Response.json({});}});
+    assert.equal(response.status,405);assert.equal(incoming.bodyUsed,false);await incoming.body.cancel();
+  }
+  assert.equal(forwarded,0);
+});
+
 test('only successful SSE responses forward the exact acknowledged stream lease duration',async t=>{
   environment(t);
   for(const value of [undefined,'45000','44999','45000, 45000','untrusted']){
