@@ -116,6 +116,13 @@ resource "azurerm_monitor_metric_alert" "backend_memory" {
     operator         = "GreaterThan"
     threshold        = 80
   }
+
+  dynamic "action" {
+    for_each = var.backend_memory_action_group_id == null ? [] : [var.backend_memory_action_group_id]
+    content {
+      action_group_id = action.value
+    }
+  }
 }
 
 locals {
