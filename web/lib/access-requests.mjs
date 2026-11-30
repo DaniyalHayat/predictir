@@ -4,6 +4,7 @@ import {browserSessionExpiry,BROWSER_IDLE_SECONDS,BROWSER_MAX_SECONDS,BROWSER_RE
 import {readProxyBody} from './workspace/proxy.mjs';
 import {accessIngress} from './workspace/access-ingress.mjs';
 import {accessChallengeConfig,validateAccessChallenge} from './workspace/access-challenge.mjs';
+import {createAdmission} from './runtime/admission.mjs';
 
 const receiptCookie='__Host-predictir-access-receipt';
 const ownerCookie='__Host-predictir-access-owner';
@@ -17,6 +18,7 @@ const digest=value=>createHash('sha256').update(value).digest('hex');
 const sign=(key,scope,value)=>createHmac('sha256',key).update(scope+'\0'+value).digest('base64url');
 const equal=(a,b)=>a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 const cookie=(name,value,seconds)=>name+'='+value+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+seconds;
+const admitFailedOwnerSignIn=globalThis[Symbol.for('predictir.access.owner.failed-admission.v1')] ||= createAdmission(300,10);
 
 export function accessRequestsEnabled(env=process.env){
   return shareAccessEnabled(env)&&env.PREDICTIR_ACCESS_REQUESTS==='1'&&
@@ -127,8 +129,13 @@ export async function handleAccessRequest(request,operation,{env=process.env,now
     const nowSeconds=Math.floor(now/1000);
     if(operation==='manage/sign-in'){
       const {code}=await jsonBody(request,160);
-      if(typeof code!=='string'||!tokenPattern.test(code)||!equal(digest(code),env.PREDICTIR_ACCESS_OWNER_HASH))
+      if(typeof code!=='string'||!tokenPattern.test(code)||!equal(digest(code),env.PREDICTIR_ACCESS_OWNER_HASH)){
+        const fingerprint=createHmac('sha256',env.MARKET_EDGE_SECRET)
+          .update('predictir.access.owner.failed\0'+(regional.ip||'unknown')).digest('hex');
+        if(!admitFailedOwnerSignIn(fingerprint,Math.floor(now/60000)))
+          return response({error:'Too many attempts. Try again in one minute.'},429);
         return response({error:'The owner code is invalid.'},401);
+      }
       return response(null,204,[ownerSessionCookie(env,nowSeconds,nowSeconds,browserSessionExpiry(nowSeconds,nowSeconds))]);
     }
     if(operation==='request'||operation==='request/status'){
