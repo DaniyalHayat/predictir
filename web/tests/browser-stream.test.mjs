@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createBrowserStreams} from '../lib/browser-stream.mjs';
 import {createBrowserApi} from '../lib/browser-api.mjs';
+import {DataResponseError} from '../lib/transport.mjs';
 
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const response=text=>new Response(text,{headers:{'content-type':'text/event-stream'}});
@@ -103,4 +104,56 @@ test('oversized frames and non-SSE responses are cancelled instead of retained o
   assert.equal((await failure(open)).code,'STREAM_FRAME_TOO_LARGE');assert.equal(cancelled,1);
   const invalid=createBrowserStreams({fetcher:async()=>Response.json({error:'Private link required'},{status:401})});
   const error=await failure(invalid);assert.equal(error.code,'STREAM_RESPONSE');assert.equal(error.status,401);
+});
+
+test('acknowledged browser presence renews without overlap and close aborts an in-flight renewal',async t=>{
+  t.mock.timers.enable({apis:['setInterval']});
+  const pending=Promise.withResolvers(),streams=[],renewals=[];let errors=0;
+  const open=createBrowserStreams({fetcher:async(url,options)=>{
+    if(options.method==='POST'){renewals.push({url,options});return pending.promise;}
+    streams.push(url);return new Response(new ReadableStream(),{headers:{'Content-Type':'text/event-stream','X-Stream-Lease-Ms':'45000'}});
+  }});
+  const stream=open('/api/stream?ticker=TEST-A');t.after(()=>stream.close());stream.onerror=()=>errors++;
+  await tick();
+  const lease=new URL(streams[0],'https://predictir.test').searchParams.get('stream_lease');
+  assert.match(lease,/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  t.mock.timers.tick(15000);await tick();
+  assert.equal(renewals.length,1);assert.equal(renewals[0].url,'/api/stream/lease');
+  assert.deepEqual(JSON.parse(renewals[0].options.body),{lease_id:lease});
+  t.mock.timers.tick(45000);await tick();assert.equal(renewals.length,1);
+  stream.close();assert.equal(renewals[0].options.signal.aborted,true);
+  pending.resolve(Response.json({renewed:true}));await tick();
+  t.mock.timers.tick(45000);await tick();assert.equal(renewals.length,1);assert.equal(errors,0);
+  const replacement=open('/api/stream?ticker=TEST-A');await tick();replacement.close();
+  assert.notEqual(new URL(streams[1],'https://predictir.test').searchParams.get('stream_lease'),lease);
+});
+
+test('an expired or lost lease requests reconnection and stops all obsolete renewal timers',async t=>{
+  t.mock.timers.enable({apis:['setInterval']});let renewals=0;
+  const open=createBrowserStreams({api:async()=>{renewals++;throw new DataResponseError('Lease unavailable',{status:404});},fetcher:async()=>new Response(new ReadableStream(),{headers:{'Content-Type':'text/event-stream','X-Stream-Lease-Ms':'45000'}})});
+  const stream=open('/api/portfolio/stream?tickers=TEST-A'),failed=Promise.withResolvers();stream.onerror=error=>failed.resolve(error);t.after(()=>stream.close());
+  await tick();t.mock.timers.tick(15000);await tick();
+  const error=await failed.promise;
+  assert.equal(error.status,404);assert.equal(stream.readyState,2);assert.equal(renewals,1);
+  t.mock.timers.tick(60000);await tick();assert.equal(renewals,1);
+});
+
+test('server stream completion cancels presence renewal and legacy streams require no heartbeat',async t=>{
+  t.mock.timers.enable({apis:['setInterval']});let control,renewals=0,closed=0;
+  const open=createBrowserStreams({api:async()=>{renewals++;return {renewed:true};},fetcher:async()=>new Response(new ReadableStream({start(controller){control=controller;},cancel(){closed++;}}),{headers:{'Content-Type':'text/event-stream','X-Stream-Lease-Ms':'45000'}})});
+  const stream=open('/api/stream'),failed=Promise.withResolvers();stream.onerror=error=>failed.resolve(error);t.after(()=>stream.close());
+  await tick();t.mock.timers.tick(15000);await tick();assert.equal(renewals,1);
+  control.close();assert.equal((await failed.promise).code,'STREAM_ENDED');
+  t.mock.timers.tick(60000);await tick();assert.equal(renewals,1);
+  const legacy=createBrowserStreams({api:async()=>assert.fail('Legacy server received a lease renewal'),fetcher:async()=>new Response(new ReadableStream(),{headers:{'Content-Type':'text/event-stream'}})})('/api/stream');
+  await tick();t.mock.timers.tick(60000);await tick();legacy.close();
+});
+
+test('lease rate limits preserve full retry timing across renewal and new stream attempts',async t=>{
+  t.mock.timers.enable({apis:['setInterval']});let time=1000,renewals=0,opens=0;
+  const open=createBrowserStreams({now:()=>time,api:async()=>{renewals++;throw new DataResponseError('Lease paused',{status:429,retryAfterMs:60000});},fetcher:async()=>{opens++;return new Response(new ReadableStream(),{headers:{'Content-Type':'text/event-stream','X-Stream-Lease-Ms':'45000'}});}});
+  const stream=open('/api/stream?ticker=TEST-A');t.after(()=>stream.close());await tick();
+  t.mock.timers.tick(15000);await tick();assert.equal(renewals,1);
+  time+=15000;t.mock.timers.tick(15000);await tick();assert.equal(renewals,1);
+  const denied=await failure(open,'/api/stream?ticker=TEST-B');assert.equal(denied.retryAfterMs,45000);assert.equal(opens,1);
 });

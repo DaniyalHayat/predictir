@@ -7,6 +7,7 @@ const THROTTLE_REASONS = new Set([
   'throttle_daily_work',
   'throttle_assistant_allowance',
   'throttle_stream_capacity',
+  'throttle_stream_lease',
   'throttle_stream_allowance',
 ]);
 export function throttleReason(reason) {
@@ -86,7 +87,7 @@ export function createRuntimeTelemetry({routes = [], providers = [], sampleSize 
 const operationalRoutes = new Set([
   '/readyz', '/api/health', '/api/session', '/api/account/login', '/api/account/logout', '/api/account/profile', '/api/account/portfolio',
   '/api/book', '/api/market', '/api/markets', '/api/trades', '/api/history', '/api/brief', '/api/fees', '/api/resolve',
-  '/api/stream', '/api/portfolio/stream', '/api/journal', '/api/paper/size', '/api/export.xlsx',
+  '/api/stream', '/api/stream/lease', '/api/portfolio/stream', '/api/journal', '/api/paper/size', '/api/export.xlsx',
   '/api/workspace/catalog', '/api/workspace/markets', '/api/workspace/portfolio-books', '/api/workspace/context',
   '/api/workspace/history', '/api/workspace/graphql', '/api/workspace/research', '/api/workspace/execution-research',
   '/api/workspace/opinions', '/api/workspace/recommendations', '/api/workspace/position-review', '/api/workspace/search',

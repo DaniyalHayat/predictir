@@ -28,7 +28,8 @@ import {makeAccountHandler} from '../lib/workspace/account.mjs';
 import {shareAccessEnabled,shareAccessKind,privateAccessAllowed,PRIVATE_HEADERS} from '../lib/private-access.mjs';
 import {azureMode,azureOrigin} from '../lib/workspace/azure-mode.mjs';
 import {createPaperScenarioActions,paperActionError} from '../lib/workspace/paper-actions.mjs';
-import {HEADLINE_REPLAY_MAX_BYTES} from '../lib/workspace/proxy.mjs';
+import {HEADLINE_REPLAY_MAX_BYTES,STREAM_LEASE_MAX_BYTES} from '../lib/workspace/proxy.mjs';
+import {STREAM_LEASE_MS,validStreamLease,parseStreamLeaseRequest} from '../lib/stream-lease.mjs';
 import {ACCESS_REQUESTS_INTERNAL_PATH,createAccessRequestsBackend,scrubExpiredAccessRequests} from '../lib/workspace/access-requests-backend.mjs';
 
 const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json','.svg':'image/svg+xml','.png':'image/png'};
@@ -75,7 +76,7 @@ export function createMarketServer({feed:injectedFeed,storageEnabled=cloudEnable
   const admitApplication=createAdmission(1200,120),admitHeavy=createAdmission(1200,azureHeavyRequestsPerWindow);
   const admitAccessRequest=createAdmission(120,20),admitAccessStatus=createAdmission(360,24),admitAccessOwner=createAdmission(120,30);
   const ownerAccessActions=new Set(['list','decide','subscribe','unsubscribe']);
-  const streamByIP=new Map();let connections=0,disabled=false,previousCpu=process.cpuUsage();
+  const streamByIP=new Map(),streamLeases=new Map();let connections=0,disabled=false,previousCpu=process.cpuUsage();
   const recentLogs=[],logPipeline=createLogPipeline({write:line=>{const record=JSON.parse(line);recentLogs.push(record);if(recentLogs.length>200)recentLogs.shift();if(production&&!logger)process.stdout.write(line+'\n');}});
   function recordLog(event,values,options){
     const level=values.status>=500?'error':values.status>=400?'warn':'info',safe=sanitizeOperationalRecord(event,values,level);
@@ -157,14 +158,20 @@ export function createMarketServer({feed:injectedFeed,storageEnabled=cloudEnable
   async function sse(req,res,tickers,identity,multiplex=false){
     tickers=[...new Set(tickers.map(validateTicker))];
     if(!tickers.length||tickers.length>(multiplex?12:1))throw new RangeError('Choose one to twelve unique portfolio tickers');
+    const leaseValues=new URL(req.url,'http://localhost').searchParams.getAll('stream_lease'),leaseId=leaseValues[0];
+    if(leaseValues.length>1||leaseId!==undefined&&!validStreamLease(leaseId))throw new RangeError('Choose a valid stream lease.');
+    if(leaseId&&streamLeases.has(leaseId))return json(res,{error:'This stream lease is already in use.'},409);
     if(connections>=streamMaxConnections||(streamByIP.get(identity)||0)>=streamMaxPerIP){
       res.setHeader('Retry-After','15');
       throw new LocalThrottle('Streaming capacity is currently full. Live snapshots remain available.','throttle_stream_capacity');
     }
     if(!Number.isSafeInteger(streamMonthlyMinutes)||streamMonthlyMinutes<1||streamMonthlyMinutes>60000)throw new RangeError('Invalid streaming allowance');
     if(!Number.isSafeInteger(streamMonthlyBytes)||streamMonthlyBytes<65536||streamMonthlyBytes>100000000000)throw new RangeError('Invalid streaming byte allowance');
+    const lease=leaseId?{owner:identity+'\0'+shareAccessKind(req.headers.cookie,shareEnv,now()),expiresAt:0}:null;
+    if(lease)streamLeases.set(leaseId,lease);
     connections++;streamByIP.set(identity,(streamByIP.get(identity)||0)+1);let countReleased=false;
     const releaseCount=()=>{if(countReleased)return;countReleased=true;connections--;
+      if(lease&&streamLeases.get(leaseId)===lease)streamLeases.delete(leaseId);
       const count=(streamByIP.get(identity)||1)-1;if(count)streamByIP.set(identity,count);else streamByIP.delete(identity);};
     res.once('close',releaseCount);
     const disconnected=()=>{
@@ -183,7 +190,8 @@ export function createMarketServer({feed:injectedFeed,storageEnabled=cloudEnable
       if(!bytesAllowed)throw new LocalThrottle('Monthly streaming allowance reached','throttle_stream_allowance');
     }
     catch(error){releaseCount();throw error;}
-    req.setTimeout(0);res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache, no-transform','Connection':'keep-alive','X-Accel-Buffering':'no'});res.flushHeaders();
+    if(lease)lease.expiresAt=now()+STREAM_LEASE_MS;
+    req.setTimeout(0);res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache, no-transform','Connection':'keep-alive','X-Accel-Buffering':'no',...(lease?{'X-Stream-Lease-Ms':String(STREAM_LEASE_MS)}:{})});res.flushHeaders();
     streamOpenedAt.set(res,performance.now());
     const removers=[],latest=new Map();let ticks=0,closed=false,blockedSince=0,checking=false,refilling=false,bytesRemaining=65536;
     const refill=async()=>{if(refilling||closed)return;refilling=true;try{if(await consumeBytes())bytesRemaining+=65536;else res.end();}catch{res.end();}finally{refilling=false;}};
@@ -197,6 +205,7 @@ export function createMarketServer({feed:injectedFeed,storageEnabled=cloudEnable
     res.on('drain',()=>{blockedSince=0;});
     const cleanup=()=>{if(closed)return;closed=true;clearInterval(timer);clearTimeout(timeout);for(const remove of removers)remove();latest.clear();releaseCount();};
     const timer=setInterval(async()=>{
+      if(lease&&now()>=lease.expiresAt){cleanup();res.destroy();return;}
       if(blockedSince&&now()-blockedSince>20000){res.destroy();return;}
       if(!blockedSince)for(const [ticker,value] of latest)if(send(value,multiplex?'book':null))latest.delete(ticker);else break;
       ticks++;
@@ -400,6 +409,20 @@ export function createMarketServer({feed:injectedFeed,storageEnabled=cloudEnable
         res.writeHead(output.status,outputHeaders);return res.end(Buffer.from(await output.arrayBuffer()));
       }
       if(req.method==='PUT')return json(res,{error:'Method not allowed'},405);
+      if(url.pathname==='/api/stream/lease'){
+        if(req.method!=='POST')return json(res,{error:'Method not allowed'},405);
+        if(url.search)return json(res,{error:'Stream lease parameters must use the request body.'},400);
+        if(!req.headers.origin||!validOrigin(req.headers.origin)||req.headers['sec-fetch-site']&&req.headers['sec-fetch-site']!=='same-origin')return json(res,{error:'Open this action from the application.'},403);
+        if(String(req.headers['content-type']||'').split(';',1)[0].trim().toLowerCase()!=='application/json')return json(res,{error:'Use application/json.'},415);
+        const bodyDeadline=setTimeout(()=>{res.statusCode=408;req.destroy();},5000);
+        let raw;try{raw=await readBody(req,STREAM_LEASE_MAX_BYTES);}catch(error){if(req.destroyed||res.destroyed)return;throw error;}finally{clearTimeout(bodyDeadline);}
+        const lease=streamLeases.get(parseStreamLeaseRequest(raw)),current=now();
+        if(!lease||lease.owner!==identity+'\0'+accessKind||lease.expiresAt<=current)return json(res,{error:'This stream lease is unavailable.'},404);
+        if(lease.renewAfter>current){res.setHeader('Retry-After',String(Math.ceil((lease.renewAfter-current)/1000)));throw new LocalThrottle('Retry the stream lease shortly.','throttle_stream_lease');}
+        lease.renewAfter=current+5000;
+        lease.expiresAt=current+STREAM_LEASE_MS;
+        return json(res,{renewed:true});
+      }
       if(url.pathname==='/api/stream'){if(req.method!=='GET')return json(res,{error:'Method not allowed'},405);return await sse(req,res,[url.searchParams.get('ticker')],identity);}
       if(url.pathname==='/api/portfolio/stream'){if(req.method!=='GET')return json(res,{error:'Method not allowed'},405);
         const raw=url.searchParams.get('tickers')||'';if(raw.length>1750)throw new RangeError('Portfolio watchlist is too long');return await sse(req,res,raw.split(','),identity,true);}

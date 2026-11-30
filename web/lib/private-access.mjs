@@ -59,6 +59,7 @@ export function privateAccessAllowed(kind,url,method,frontend=true){
   if(kind==='open'||kind==='share')return true;
   if(kind!=='canary')return false;
   if(frontend&&url.pathname==='/api/assistant'&&method==='POST'&&!url.search)return true;
+  if(url.pathname==='/api/stream/lease')return method==='POST'&&!url.search;
   if(method!=='GET')return false;
   if(frontend&&url.pathname==='/')return true;
   if(url.pathname==='/api/workspace/portfolio-books'||url.pathname==='/api/portfolio/stream'){
