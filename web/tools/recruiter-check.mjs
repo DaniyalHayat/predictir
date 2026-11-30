@@ -49,6 +49,27 @@ async function check(stage, operation) {
   }
 }
 
+export function safeDiagnosticText(value) {
+  return String(value || '').replace(/https?:\/\/\S+/gi, '[URL]')
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[EMAIL]')
+    .replace(/\b[A-Za-z0-9_-]{43,}\b/g, '[TOKEN]').slice(0, 240);
+}
+
+async function checkWithDiagnostics(stage, operation, diagnose) {
+  return check(stage, async () => {
+    try {
+      return await operation();
+    } catch (error) {
+      try {
+        console.log('Scenario diagnostic: ' + JSON.stringify({ stage, ...await diagnose() }));
+      } catch {
+        console.log('Scenario diagnostic: ' + JSON.stringify({ stage, unavailable: true }));
+      }
+      throw error;
+    }
+  });
+}
+
 function configuration() {
   const publicUrl = new URL(process.env.PREDICTIR_CANARY_PUBLIC_URL || 'https://predictir.dev');
   assert.equal(publicUrl.href, publicUrl.origin + '/');
@@ -495,8 +516,82 @@ async function recordDemo(browser, settings) {
 async function desktopScenarios(browser, page, settings, position) {
   const started = performance.now();
   const errors = [];
-  const onError = () => errors.push('browser runtime');
+  const network = [];
+  const requestDocuments = new WeakMap();
+  let documentNumber = 0;
+  let exitBook = null;
+  const onError = error => errors.push(safeDiagnosticText(error?.message || 'browser runtime'));
+  const onNavigation = frame => { if (frame === page.mainFrame()) documentNumber++; };
+  const onRequest = request => requestDocuments.set(request, documentNumber);
+  const onResponse = async response => {
+    const url = new URL(response.url());
+    if (!['/api/workspace/markets', '/api/workspace/context', '/api/book'].includes(url.pathname)) return;
+    const headers = response.headers();
+    const observed = { route: url.pathname, status: response.status(), document: requestDocuments.get(response.request()) ?? null,
+      elapsed_ms: elapsed(started), json: /json/i.test(headers['content-type'] || ''),
+      server: safeDiagnosticText(headers.server), retry_after: safeDiagnosticText(headers['retry-after']),
+      vercel_error: safeDiagnosticText(headers['x-vercel-error']), vercel_response: Boolean(headers['x-vercel-id']),
+      edge_mitigation: safeDiagnosticText(headers['x-vercel-mitigated'] || headers['cf-mitigated']) };
+    network.push(observed);
+    if (network.length > 12) network.shift();
+    if (response.status() >= 400) {
+      try {
+        const body = await response.json();
+        observed.error_code = safeDiagnosticText(body?.error?.code || body?.code || body?.errors?.[0]?.code);
+        observed.response_error = safeDiagnosticText(typeof body?.error === 'string' ? body.error : body?.error?.message || body?.message || body?.errors?.[0]?.message);
+      } catch {}
+    }
+    if (url.pathname !== '/api/book' || url.searchParams.get('ticker') !== position.ticker) return;
+    try {
+      const book = await response.json(), levels = book?.raw?.orderbook_fp;
+      const side = position.side || 'yes';
+      const bids = (levels?.[side + '_dollars'] || []).filter(row => Array.isArray(row) && row.length === 2 && row.every(value => Number.isFinite(Number(value))));
+      const best = bids.length ? Math.max(...bids.map(row => Number(row[0]))) : null;
+      exitBook = { status: response.status(), matching_contract: book?.ticker === position.ticker,
+        age_seconds: Number.isFinite(Date.parse(book?.as_of)) ? Math.floor((Date.now() - Date.parse(book.as_of)) / 1000) : null,
+        best_bid: best, quantity_within_two_cents: bids.filter(row => Number(row[0]) >= best - .02).reduce((sum, row) => sum + Number(row[1]), 0),
+        error: safeDiagnosticText(book?.error) };
+    } catch {
+      exitBook = { status: response.status(), unreadable: true };
+    }
+  };
   page.on('pageerror', onError);
+  page.on('framenavigated', onNavigation);
+  page.on('request', onRequest);
+  page.on('response', onResponse);
+  const diagnoseCatalog = async () => {
+    const state = await page.evaluate(() => {
+      const region = document.querySelector('[aria-label="Market list"]');
+      const first = region?.querySelector('[data-market-ticker]');
+      const style = first ? getComputedStyle(first) : null;
+      const ancestors = [];
+      for (let node = first?.parentElement; node && ancestors.length < 8; node = node.parentElement) {
+        const computed = getComputedStyle(node);
+        if (node.hidden || node.getAttribute('aria-hidden') === 'true' || computed.display === 'none' || computed.visibility === 'hidden')
+          ancestors.push({ tag: node.tagName, className: String(node.className), hidden: node.hidden, ariaHidden: node.getAttribute('aria-hidden'), display: computed.display, visibility: computed.visibility });
+      }
+      return { row_count: region?.querySelectorAll('[data-market-ticker]').length || 0, first_row_visible: Boolean(first?.getClientRects().length),
+        display: style?.display || null, visibility: style?.visibility || null, hidden_ancestors: ancestors,
+        region_class: region?.className || null, workspace_class: document.querySelector('.workspace')?.className || null,
+        viewport_width: innerWidth, list_loading: region?.querySelector('.market-rows')?.getAttribute('aria-busy') || null,
+        list_alert: region?.querySelector('[role="alert"]')?.textContent || '',
+        navigation: [...document.querySelectorAll('button')].filter(node => /^(Markets|My Trades|Ranked)$/.test(node.textContent || ''))
+          .map(node => ({ name: node.textContent, selected: node.getAttribute('aria-selected'), pressed: node.getAttribute('aria-pressed'), className: node.className })) };
+    });
+    state.list_alert = safeDiagnosticText(state.list_alert);
+    return { ...state, document: documentNumber, network, browser_errors: errors };
+  };
+  const diagnoseExit = async () => {
+    const state = await page.evaluate(id => {
+      const ledger = JSON.parse(localStorage.getItem('predictir:paper-journal:v1') || '{}');
+      const current = ledger.positions?.find(row => row.id === id);
+      const sells = ledger.trades?.filter(row => row.position_id === id && row.action === 'sell') || [];
+      return { remaining_quantity: current?.remaining_quantity ?? null, sell_count: sells.length,
+        sold_quantity: sells.reduce((sum, row) => sum + row.filled, 0), notices: [...document.querySelectorAll('[role="alert"], [role="status"]')].map(node => node.textContent).slice(0, 12) };
+    }, position.id);
+    state.notices = state.notices.map(safeDiagnosticText);
+    return { ...state, exit_book: exitBook, network, browser_errors: errors };
+  };
   const scenario = async (name, operation) => {
     await check(name, operation);
     console.log('Passed desktop scenario: ' + name);
@@ -623,7 +718,8 @@ async function desktopScenarios(browser, page, settings, position) {
       await page.getByRole('button', { name: 'My Trades', exact: true }).click();
       const row = page.locator(`[data-position-id="${position.id}"]`);
       await row.getByRole('button', { name: 'Close at bids', exact: true }).click({ timeout: TIMEOUT });
-      await page.getByRole('status').filter({ hasText: /^Recorded [\d,.]+ paper contracts closed/ }).waitFor({ timeout: TIMEOUT });
+      await checkWithDiagnostics('paper sale records an executable close', () => page.getByRole('status')
+        .filter({ hasText: /^Recorded [\d,.]+ paper contracts closed/ }).waitFor({ timeout: TIMEOUT }), diagnoseExit);
       const sale = await page.evaluate(id => {
         const ledger = JSON.parse(localStorage.getItem('predictir:paper-journal:v1') || '{}');
         const position = ledger.positions?.find(row => row.id === id);
@@ -641,7 +737,7 @@ async function desktopScenarios(browser, page, settings, position) {
     await scenario('selecting another contract cancels a pending restoration notice', async () => {
       await page.getByRole('button', { name: 'Markets', exact: true }).click();
       const rows = page.getByRole('region', { name: 'Market list', exact: true }).locator('[data-market-ticker]');
-      await rows.first().waitFor({ timeout: TIMEOUT });
+      await checkWithDiagnostics('cancellation fixture catalog before navigation', () => rows.first().waitFor({ timeout: TIMEOUT }), diagnoseCatalog);
       const tickers = await rows.evaluateAll(items => items.map(row => row.getAttribute('data-market-ticker')));
       const target = tickers.find(ticker => TICKER_PATTERN.test(ticker || ''));
       if (!target) throw new CheckFailure('cancelled restoration scenario needs a catalog contract');
@@ -655,15 +751,16 @@ async function desktopScenarios(browser, page, settings, position) {
         const linked = new URL(settings.publicUrl);
         linked.searchParams.set('market', target);
         await page.goto(linked.href, { waitUntil: 'domcontentloaded' });
-        await page.locator('.navigation-wait').waitFor({ timeout: TIMEOUT });
-        await rows.first().waitFor({ timeout: TIMEOUT });
+        await check('cancellation fixture restoration notice appears', () => page.locator('.navigation-wait').waitFor({ timeout: TIMEOUT }));
+        await checkWithDiagnostics('cancellation fixture catalog while restoration waits', () => rows.first().waitFor({ timeout: TIMEOUT }), diagnoseCatalog);
         const other = (await rows.evaluateAll(items => items.map(row => row.getAttribute('data-market-ticker'))))
           .find(ticker => TICKER_PATTERN.test(ticker || '') && ticker !== target);
         if (!other) throw new CheckFailure('cancelled restoration scenario needs another catalog contract');
         await rows.and(page.locator(`[data-market-ticker="${other}"]`)).getByRole('button', { name: /^Open / }).click();
-        await page.waitForFunction(ticker => document.querySelector('[data-testid="selected-ticker"]')?.textContent === ticker,
-          other, { timeout: TIMEOUT });
-        await page.locator('.navigation-wait').waitFor({ state: 'hidden', timeout: TIMEOUT });
+        await check('cancellation fixture replacement contract is selected', () => page.waitForFunction(
+          ticker => document.querySelector('[data-testid="selected-ticker"]')?.textContent === ticker,
+          other, { timeout: TIMEOUT }));
+        await check('cancelled restoration notice is hidden', () => page.locator('.navigation-wait').waitFor({ state: 'hidden', timeout: TIMEOUT }));
       } finally {
         await page.unroute(pattern, pause);
       }
@@ -673,6 +770,9 @@ async function desktopScenarios(browser, page, settings, position) {
     return { scenarios_ms: elapsed(started) };
   } finally {
     page.off('pageerror', onError);
+    page.off('framenavigated', onNavigation);
+    page.off('request', onRequest);
+    page.off('response', onResponse);
   }
 }
 

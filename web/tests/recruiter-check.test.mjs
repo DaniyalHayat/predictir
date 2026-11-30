@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chooseMarket, readQuote, verifyAnswer } from '../tools/recruiter-check.mjs';
+import { chooseMarket, readQuote, safeDiagnosticText, verifyAnswer } from '../tools/recruiter-check.mjs';
+
+test('failure diagnostics redact access links, contacts and long credentials', () => {
+  const token = 'a'.repeat(64);
+  const text = safeDiagnosticText(`Paused https://example.invalid/access#${token} owner@example.invalid ${token}`);
+  assert.equal(text, 'Paused [URL] [EMAIL] [TOKEN]');
+  assert.ok(safeDiagnosticText('notice '.repeat(100)).length <= 240);
+});
 
 const row = (ticker, yes = '48.50¢', no = '52¢') => ({ ticker, yes, no });
 
