@@ -43,6 +43,23 @@ export default function OwnerAccess({notificationOnly=false}:{notificationOnly?:
   const registration=useRef<ServiceWorkerRegistration|null>(null);
   const currentSubscription=useRef<PushSubscription|null>(null);
 
+  useEffect(()=>{
+    const page=document.documentElement,visibility=page.style.visibility;
+    const leave=(event:PageTransitionEvent)=>{if(event.persisted)page.style.visibility='hidden';};
+    const restore=(event:PageTransitionEvent)=>{
+      if(!event.persisted)return;
+      page.style.visibility='hidden';
+      window.location.reload();
+    };
+    window.addEventListener('pagehide',leave);
+    window.addEventListener('pageshow',restore);
+    return ()=>{
+      page.style.visibility=visibility;
+      window.removeEventListener('pagehide',leave);
+      window.removeEventListener('pageshow',restore);
+    };
+  },[]);
+
   function showNotice(list:AccessRequest[],target?:string){
     setNotice(current=>{
       if(current?.request.id===confirmingNotice.current)return current;
