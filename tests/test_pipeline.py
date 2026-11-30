@@ -95,6 +95,17 @@ class ExportPipelineTests(unittest.TestCase):
         value.client.generate_sample_sector_dataset.assert_not_called()
         self.assertFalse(self.output.exists())
 
+    def test_an_empty_selected_series_cannot_silently_reduce_coverage(self):
+        other = {**market("OTHER-EVENT-YES"), "event_ticker": "OTHER-EVENT"}
+        for batches, missing in [([[market()], []], "OTHER"), ([[], [other]], "FIXTURE")]:
+            with self.subTest(missing=missing):
+                value = self.pipeline(use_live_api=True, series_tickers=["FIXTURE", "OTHER"])
+                value.client.get_series = Mock(return_value={"category": "Travel"})
+                value.client.get_active_markets = Mock(side_effect=batches)
+                with self.assertRaisesRegex(ValueError, missing):
+                    value.run()
+                self.assertFalse(self.output.exists())
+
     def test_missing_fixed_values_do_not_fall_back_to_old_prices(self):
         self.assertIsNone(market_number({"yes_bid_dollars": None, "yes_bid": 50}, "yes_bid", "yes_bid_dollars", 100))
         for value in [None, True, "bad", "Infinity", "NaN", "1e99999999"]:
