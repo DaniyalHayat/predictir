@@ -39,6 +39,17 @@ variable "database_readiness_action_group_id" {
   }
 }
 
+variable "backend_memory_action_group_id" {
+  description = "Optional existing Azure Monitor action group for backend memory notifications. Without one, alert state is available in Azure Monitor."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.backend_memory_action_group_id == null ? true : can(regex("(?i)^/subscriptions/[0-9a-f-]{36}/resourcegroups/[^/]+/providers/microsoft\\.insights/actiongroups/[^/]+$", var.backend_memory_action_group_id))
+    error_message = "Provide an existing Azure Monitor action group resource ID."
+  }
+}
+
 variable "profile" {
   description = "Replay runs the embedded fixture without a database or external provider credentials. Live enables the private PostgreSQL foundation."
   type        = string
