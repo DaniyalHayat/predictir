@@ -27,6 +27,8 @@ export async function readLinkedMarket(ticker,{read=api,signal,onWait,wait=waitF
       if(attempt>=3||error?.status!==429||!Number.isFinite(delay)||delay<=0||delay>remaining)throw error;
       onWait?.(delay);
       await wait(delay,signal);
+      signal?.throwIfAborted();
+      if(now()-started>maxWaitMs)throw error;
     }
   }
 }
