@@ -508,6 +508,7 @@ async function desktopScenarios(browser, page, settings, position) {
       const selected = page.getByTestId('selected-ticker');
       const first = await selected.innerText();
       const rows = page.getByRole('region', { name: 'Market list', exact: true }).locator('[data-market-ticker]');
+      await rows.first().waitFor({ timeout: TIMEOUT });
       const tickers = await rows.evaluateAll(items => items.map(row => row.getAttribute('data-market-ticker')));
       const next = tickers.find(ticker => TICKER_PATTERN.test(ticker || '') && ticker !== first);
       if (!next) throw new CheckFailure('history scenario needs a second catalog contract');
@@ -640,6 +641,7 @@ async function desktopScenarios(browser, page, settings, position) {
     await scenario('selecting another contract cancels a pending restoration notice', async () => {
       await page.getByRole('button', { name: 'Markets', exact: true }).click();
       const rows = page.getByRole('region', { name: 'Market list', exact: true }).locator('[data-market-ticker]');
+      await rows.first().waitFor({ timeout: TIMEOUT });
       const tickers = await rows.evaluateAll(items => items.map(row => row.getAttribute('data-market-ticker')));
       const target = tickers.find(ticker => TICKER_PATTERN.test(ticker || ''));
       if (!target) throw new CheckFailure('cancelled restoration scenario needs a catalog contract');
