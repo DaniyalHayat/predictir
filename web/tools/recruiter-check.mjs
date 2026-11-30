@@ -64,6 +64,18 @@ export function paperEntryFailure(notices) {
   return new CheckFailure(`paper entry refused by ${cause}: ${reason || 'No visible refusal details.'}`);
 }
 
+export async function waitForActualCatalog({ read, retry, wait, now = Date.now, timeoutMs = 125000 }) {
+  const deadline = now() + timeoutMs;
+  let retries = 0;
+  for (;;) {
+    const state = await read();
+    if (Array.isArray(state.catalog?.markets) && state.catalog.markets.length) return state.catalog;
+    if (now() >= deadline) throw new CheckFailure('Actual category catalog did not become available within the bounded wait');
+    if (state.retryEnabled && retries < 2) { retries++; await retry(); }
+    await wait(Math.min(250, Math.max(0, deadline - now())));
+  }
+}
+
 async function checkWithDiagnostics(stage, operation, diagnose) {
   return check(stage, async () => {
     try {
@@ -523,9 +535,11 @@ async function desktopScenarios(browser, page, settings, position) {
   const started = performance.now();
   const errors = [];
   const network = [];
+  const catalogs = new Map();
   const requestDocuments = new WeakMap();
   let documentNumber = 0;
   let exitBook = null;
+  let cancellationFixture = null;
   const onError = error => errors.push(safeDiagnosticText(error?.message || 'browser runtime'));
   const onNavigation = frame => { if (frame === page.mainFrame()) documentNumber++; };
   const onRequest = request => requestDocuments.set(request, documentNumber);
@@ -545,6 +559,12 @@ async function desktopScenarios(browser, page, settings, position) {
         const body = await response.json();
         observed.error_code = safeDiagnosticText(body?.error?.code || body?.code || body?.errors?.[0]?.code);
         observed.response_error = safeDiagnosticText(typeof body?.error === 'string' ? body.error : body?.error?.message || body?.message || body?.errors?.[0]?.message);
+      } catch {}
+    }
+    if (url.pathname === '/api/workspace/markets' && response.ok()) {
+      try {
+        const packet = await response.json(), category = url.searchParams.get('category');
+        if (packet?.category === category && Array.isArray(packet.markets)) catalogs.set(category, packet);
       } catch {}
     }
     if (url.pathname !== '/api/book' || url.searchParams.get('ticker') !== position.ticker) return;
@@ -585,7 +605,7 @@ async function desktopScenarios(browser, page, settings, position) {
           .map(node => ({ name: node.textContent, selected: node.getAttribute('aria-selected'), pressed: node.getAttribute('aria-pressed'), className: node.className })) };
     });
     state.list_alert = safeDiagnosticText(state.list_alert);
-    return { ...state, document: documentNumber, network, browser_errors: errors };
+    return { ...state, document: documentNumber, network, browser_errors: errors, cancellation_fixture: cancellationFixture };
   };
   const diagnoseExit = async () => {
     const state = await page.evaluate(id => {
@@ -742,22 +762,69 @@ async function desktopScenarios(browser, page, settings, position) {
     });
     await scenario('selecting another contract cancels a pending restoration notice', async () => {
       await page.getByRole('button', { name: 'Markets', exact: true }).click();
-      const rows = page.getByRole('region', { name: 'Market list', exact: true }).locator('[data-market-ticker]');
-      await checkWithDiagnostics('cancellation fixture catalog before navigation', () => rows.first().waitFor({ timeout: TIMEOUT }), diagnoseCatalog);
+      const marketList = page.getByRole('region', { name: 'Market list', exact: true });
+      const rows = marketList.locator('[data-market-ticker]');
+      const actualCatalog = category => waitForActualCatalog({
+        read: async () => {
+          const state = await page.evaluate(() => {
+            const region = document.querySelector('[aria-label="Market list"]');
+            const row = region?.querySelector('[data-market-ticker]');
+            const alert = region?.querySelector('[role="alert"]');
+            const retry = [...(region?.querySelectorAll('button') || [])].find(node => node.textContent === 'Try again');
+            return { category: document.querySelector('[aria-label="Market categories"] [aria-current="page"]')?.getAttribute('data-analytics-category'),
+              rowsVisible: Boolean(row?.getClientRects().length), loading: region?.querySelector('.market-rows')?.getAttribute('aria-busy') === 'true',
+              alertVisible: Boolean(alert?.getClientRects().length), retryEnabled: Boolean(retry?.getClientRects().length && !retry.disabled) };
+          });
+          return { catalog: state.category === category && state.rowsVisible && !state.loading && !state.alertVisible ? catalogs.get(category) : null,
+            retryEnabled: state.retryEnabled };
+        },
+        retry: () => marketList.getByRole('button', { name: 'Try again', exact: true }).click({ timeout: 5000 }),
+        wait: delay => page.waitForTimeout(delay),
+      });
+      await checkWithDiagnostics('cancellation fixture catalog before navigation', async () => {
+        if (await rows.first().isVisible()) return;
+        const current = await page.getByRole('navigation', { name: 'Market categories', exact: true }).locator('[aria-current="page"]').getAttribute('data-analytics-category');
+        await actualCatalog(current);
+      }, diagnoseCatalog);
       const tickers = await rows.evaluateAll(items => items.map(row => row.getAttribute('data-market-ticker')));
       const target = tickers.find(ticker => TICKER_PATTERN.test(ticker || ''));
       if (!target) throw new CheckFailure('cancelled restoration scenario needs a catalog contract');
+      await rows.and(page.locator(`[data-market-ticker="${target}"]`)).getByRole('button', { name: /^Open / }).click();
+      await page.waitForFunction(ticker => document.querySelector('[data-testid="selected-ticker"]')?.textContent === ticker, target, { timeout: TIMEOUT });
+      assert.equal(new URL(page.url()).searchParams.get('market'), target);
+      const documentOrigin = await page.evaluate(() => performance.timeOrigin);
+      cancellationFixture = { target_selected: true, category: null, complete_catalog_records: 0, target_absent: false };
+      let currentCatalog;
+      for (const { id, name } of [{ id: 'weather', name: 'Weather' }, { id: 'crypto', name: 'Crypto' }]) {
+        const categoryButton = page.getByRole('navigation', { name: 'Market categories', exact: true }).getByRole('button', { name, exact: true });
+        const alreadyCurrent = await categoryButton.getAttribute('aria-current') === 'page';
+        catalogs.delete(id);
+        await categoryButton.click();
+        assert.equal(new URL(page.url()).searchParams.has('market'), false);
+        if (alreadyCurrent) { assert.ok(await rows.and(page.locator(`[data-market-ticker="${target}"]`)).count()); continue; }
+        currentCatalog = await checkWithDiagnostics(`cancellation fixture ${name} catalog availability`, () => actualCatalog(id), diagnoseCatalog);
+        cancellationFixture = { ...cancellationFixture, category: id, complete_catalog_records: currentCatalog.markets.length,
+          target_absent: !currentCatalog.markets.some(row => row.ticker === target) };
+        if (cancellationFixture.target_absent) break;
+        currentCatalog = null;
+      }
+      if (!currentCatalog) throw new CheckFailure('cancellation fixture needs a real category catalog without the linked contract');
+      assert.ok(currentCatalog.markets.every(row => row.ticker !== target));
       const pattern = '**/api/workspace/context?*';
-      const pause = route => new URL(route.request().url()).searchParams.get('ticker') === target
-        ? route.fulfill({ status: 429, contentType: 'application/json', headers: { 'Retry-After': '60' },
-          body: JSON.stringify({ error: 'Scenario navigation pause' }) })
-        : route.continue();
+      let intercepted = 0;
+      const pause = route => {
+        if (new URL(route.request().url()).searchParams.get('ticker') !== target) return route.continue();
+        intercepted++;
+        return route.fulfill({ status: 429, contentType: 'application/json', headers: { 'Retry-After': '60' },
+          body: JSON.stringify({ error: 'Scenario navigation pause' }) });
+      };
       await page.route(pattern, pause);
       try {
-        const linked = new URL(settings.publicUrl);
-        linked.searchParams.set('market', target);
-        await page.goto(linked.href, { waitUntil: 'domcontentloaded' });
+        await page.goBack({ waitUntil: 'domcontentloaded' });
+        assert.equal(new URL(page.url()).searchParams.get('market'), target);
+        assert.equal(await page.evaluate(() => performance.timeOrigin), documentOrigin);
         await check('cancellation fixture restoration notice appears', () => page.locator('.navigation-wait').waitFor({ timeout: TIMEOUT }));
+        assert.equal(intercepted, 1);
         await checkWithDiagnostics('cancellation fixture catalog while restoration waits', () => rows.first().waitFor({ timeout: TIMEOUT }), diagnoseCatalog);
         const other = (await rows.evaluateAll(items => items.map(row => row.getAttribute('data-market-ticker'))))
           .find(ticker => TICKER_PATTERN.test(ticker || '') && ticker !== target);
