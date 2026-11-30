@@ -216,7 +216,7 @@ export default function App({paperWorkspace=false,privateControls=<></>}={}) {
     [assistant,setAssistant]=useState(false),[journal,setJournal]=useState(false),[sources,setSources]=useState(false),[sourceStatus,setSourceStatus]=useState(null),[attribution,setAttribution]=useState(null),
     [mobileDetail,setMobileDetail]=useState(false),[clock,setClock]=useState(Date.now()),[listRevision,setListRevision]=useState(0),
     [view,setView]=useState('markets'),[preferences,setPreferences]=useState(DEFAULT_PREFERENCES),[appearanceOpen,setAppearanceOpen]=useState(false),
-    [preferenceError,setPreferenceError]=useState(false),[paperPreset,setPaperPreset]=useState(null),[navigationError,setNavigationError]=useState(''),
+    [preferenceError,setPreferenceError]=useState(false),[paperPreset,setPaperPreset]=useState(null),[navigationError,setNavigationError]=useState(''),[navigationWaiting,setNavigationWaiting]=useState(null),
     [archiveOpen,setArchiveOpen]=useState(false),[archiveResult,setArchiveResult]=useState(null),[archiveError,setArchiveError]=useState(''),[archiveQuery,setArchiveQuery]=useState(''),[accountOpen,setAccountOpen]=useState(false),[executionContext,setExecutionContext]=useState(null);
   const search=useRef(null),listIntent=useRef(0),listRoot=useRef(null),lookupRequest=useRef(null),archiveRequest=useRef(null),assistantSequence=useRef(0);
   const restoringMarket=useRef(null),marketRows=useRef(markets);
@@ -254,17 +254,22 @@ export default function App({paperWorkspace=false,privateControls=<></>}={}) {
       if(listed){select(listed,{fromHistory:true});return;}
       const controller=new AbortController();
       restoringMarket.current=controller;
+      const clearWait=()=>setNavigationWaiting(current=>current===controller?null:current);
+      controller.signal.addEventListener('abort',clearWait,{once:true});
       try{
         const market=await readLinkedMarket(ticker,{
           read:()=>api('/api/workspace/context?ticker='+encodeURIComponent(ticker),{signal:controller.signal}),
           signal:controller.signal,
-          onWait:()=>setNavigationError('Requests are temporarily paused. This contract will reopen after the wait.'),
+          onWait:()=>{if(!controller.signal.aborted)setNavigationWaiting(controller);},
         });
         if(controller.signal.aborted)return;
         setNavigationError('');
         select(market,{fromHistory:true});
       }catch(error){
         if(!controller.signal.aborted)setNavigationError(error.message);
+      }finally{
+        controller.signal.removeEventListener('abort',clearWait);
+        clearWait();
       }
     }
     void restore();
@@ -404,6 +409,7 @@ export default function App({paperWorkspace=false,privateControls=<></>}={}) {
     <main className="main-workspace"><header className="workspace-header"><div><span className="breadcrumb">Market Lab</span><span className="breadcrumb-separator">/</span><strong>{view==='markets'?listLabel:view==='ranked'?'Recommended trades':'Portfolio'}</strong></div><div className="header-actions"><span className={'model-mode '+(preferences.model==='challenger'?'experimental':'')} title="Change the research model in Appearance & models">{preferences.model==='challenger'?'Experimental ensemble':'Baseline model'}</span><button className="icon-button appearance-button" aria-label="Appearance and model settings" onClick={()=>setAppearanceOpen(true)}><Palette size={18}/></button><button className="secondary compact" aria-label="Forecast journal" onClick={()=>setJournal(true)}><BookOpen size={15}/><span>Journal</span></button><button className="account-button secondary compact" aria-label={account.session?.kind==='owner'?'Your account':'Sign in'} onClick={()=>setAccountOpen(true)}><UserRound size={15}/><span>{account.session?.kind==='owner'?'Account':'Sign in'}</span>{account.conflict&&<i className="account-attention"/>}</button>{privateControls}</div></header>
       <nav className="workspace-view-tabs" aria-label="Workspace views">{[['markets','Markets',LayoutDashboard],['ranked','Recommended trades',ChartNoAxesCombined],['portfolio','My Trades',Wallet]].map(([id,label,Icon])=><button key={id} aria-current={view===id?'page':undefined} className={view===id?'active':''} onClick={()=>{setView(id);setAssistant(false);setNavigationError('');}}><Icon size={15}/>{label}</button>)}</nav>
       {navigationError&&<p className="notice error navigation-error" role="alert">{navigationError}</p>}
+      {navigationWaiting&&<p className="notice navigation-wait" role="status">Requests are temporarily paused. This contract will reopen after the wait.</p>}
       {view==='portfolio'&&<div className="session-banner"><span>{account.session?.kind==='owner'?account.sync:'Guest paper account · records last up to 6 hours'}</span><button className="text-button" onClick={()=>setAccountOpen(true)}>{account.session?.kind==='owner'?(account.conflict?'Review saved versions':'Your account'):'Sign in to keep your saved trades'}<ArrowUpRight size={13}/></button></div>}
       {reviews.alerts.length>0&&<div aria-label="Paper position alerts" role="status">{reviews.alerts.map(alert=><div className="position-alert" key={alert.id}>
         <strong>Paper SELL signal</strong><span>{alert.title} · {alert.reason}</span><button className="text-button" onClick={()=>setView('portfolio')}>My Trades</button>
