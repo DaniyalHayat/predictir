@@ -637,6 +637,35 @@ async function desktopScenarios(browser, page, settings, position) {
       assert.equal(await page.evaluate(id => JSON.parse(localStorage.getItem('predictir:paper-journal:v1') || '{}')
         .positions?.find(row => row.id === id)?.remaining_quantity, position.id), sale.remaining);
     });
+    await scenario('selecting another contract cancels a pending restoration notice', async () => {
+      await page.getByRole('button', { name: 'Markets', exact: true }).click();
+      const rows = page.getByRole('region', { name: 'Market list', exact: true }).locator('[data-market-ticker]');
+      const tickers = await rows.evaluateAll(items => items.map(row => row.getAttribute('data-market-ticker')));
+      const target = tickers.find(ticker => TICKER_PATTERN.test(ticker || ''));
+      if (!target) throw new CheckFailure('cancelled restoration scenario needs a catalog contract');
+      const pattern = '**/api/workspace/context?*';
+      const pause = route => new URL(route.request().url()).searchParams.get('ticker') === target
+        ? route.fulfill({ status: 429, contentType: 'application/json', headers: { 'Retry-After': '60' },
+          body: JSON.stringify({ error: 'Scenario navigation pause' }) })
+        : route.continue();
+      await page.route(pattern, pause);
+      try {
+        const linked = new URL(settings.publicUrl);
+        linked.searchParams.set('market', target);
+        await page.goto(linked.href, { waitUntil: 'domcontentloaded' });
+        await page.locator('.navigation-wait').waitFor({ timeout: TIMEOUT });
+        await rows.first().waitFor({ timeout: TIMEOUT });
+        const other = (await rows.evaluateAll(items => items.map(row => row.getAttribute('data-market-ticker'))))
+          .find(ticker => TICKER_PATTERN.test(ticker || '') && ticker !== target);
+        if (!other) throw new CheckFailure('cancelled restoration scenario needs another catalog contract');
+        await rows.and(page.locator(`[data-market-ticker="${other}"]`)).getByRole('button', { name: /^Open / }).click();
+        await page.waitForFunction(ticker => document.querySelector('[data-testid="selected-ticker"]')?.textContent === ticker,
+          other, { timeout: TIMEOUT });
+        await page.locator('.navigation-wait').waitFor({ state: 'hidden', timeout: TIMEOUT });
+      } finally {
+        await page.unroute(pattern, pause);
+      }
+    });
     await verifyHistory();
     await check('extended browser runtime', () => assert.equal(errors.length, 0));
     return { scenarios_ms: elapsed(started) };
