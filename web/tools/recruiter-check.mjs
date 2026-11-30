@@ -55,6 +55,15 @@ export function safeDiagnosticText(value) {
     .replace(/\b[A-Za-z0-9_-]{43,}\b/g, '[TOKEN]').slice(0, 240);
 }
 
+export function paperEntryFailure(notices) {
+  const reason = notices.slice(0, 4).map(safeDiagnosticText).join(' | ').slice(0, 900);
+  const cause = /live book|depth|quote|Crossed public book/i.test(reason) ? 'quote or depth validation'
+    : /confirmed open|trading close|contract has closed/i.test(reason) ? 'a closed contract'
+    : /cannot be saved|could not be saved|account could not|guest session|account is still loading|account changed/i.test(reason) ? 'the paper account or ledger'
+    : 'the app';
+  return new CheckFailure(`paper entry refused by ${cause}: ${reason || 'No visible refusal details.'}`);
+}
+
 async function checkWithDiagnostics(stage, operation, diagnose) {
   return check(stage, async () => {
     try {
@@ -319,11 +328,8 @@ async function recordPaperPosition(page, settings, ticker, metrics) {
       const refusal = panel.locator('.notice.error[role="alert"]').first();
       await recorded.or(refusal).first().waitFor({ timeout: TIMEOUT });
       if (await refusal.isVisible()) {
-        const reason = await refusal.innerText();
-        if (/live book|depth|quote|Crossed public book/i.test(reason)) throw new CheckFailure('paper entry refused by quote or depth validation');
-        if (/cannot be saved|could not be saved|account could not|guest session/i.test(reason)) throw new CheckFailure('paper entry refused by guest ledger');
-        if (/confirmed open|trading close/i.test(reason)) throw new CheckFailure('paper entry refused for a closed contract');
-        throw new CheckFailure('paper entry refused by the app');
+        const notices = await panel.locator('.notice.error[role="alert"]:visible').allInnerTexts();
+        throw paperEntryFailure(notices);
       }
     })
   ]);
