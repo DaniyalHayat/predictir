@@ -9,6 +9,13 @@ docker build --platform linux/amd64 --target front --build-arg PREDICTIR_BUILD_M
 docker build --platform linux/amd64 --tag predictir-bootstrap:ci --file azure/terraform/bootstrap/Dockerfile .
 bash azure/terraform/bootstrap/test.sh predictir-bootstrap:ci
 
+for image in predictir-backend:ci predictir-replay-front:ci predictir-live-front:ci; do
+  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --entrypoint /nodejs/bin/node "$image" -e 'const fs=require("node:fs"),assert=require("node:assert/strict");assert.equal(process.getuid(),65532);assert.match(fs.readFileSync("/var/lib/dpkg/status.d/libc6","utf8"),/^Version: 2\.41-12\+deb13u5$/m);'
+done
+docker run --rm --interactive --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --entrypoint /nodejs/bin/node predictir-backend:ci --input-type=module < web/tests/onnx-runtime.test.mjs
+
 backend="azure-replay-backend-$$"
 frontend="azure-replay-front-$$"
 cleanup() { docker rm -f "$frontend" "$backend" >/dev/null 2>&1 || true; }
