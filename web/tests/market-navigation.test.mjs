@@ -43,6 +43,18 @@ test('two transient limits can recover on the third read without exceeding the d
   assert.equal(result,market);assert.equal(calls,3);assert.deepEqual(waits,[1500,2500]);
 });
 
+test('a suspended retry timer cannot issue another read after the elapsed budget expires',async()=>{
+  const error=limited(1000);let time=0,calls=0,waits=0;
+  await assert.rejects(readLinkedMarket(ticker,{now:()=>time,read:async()=>{if(++calls===1)throw error;return {market};},wait:async()=>{waits++;time+=90001;}}),caught=>caught===error&&caught instanceof DataResponseError);
+  assert.equal(calls,1);assert.equal(waits,1);
+});
+
+test('caller cancellation takes precedence when a suspended retry resumes beyond its budget',async()=>{
+  const controller=new AbortController(),reason=new Error('Navigation replaced');let time=0,calls=0;
+  await assert.rejects(readLinkedMarket(ticker,{signal:controller.signal,now:()=>time,read:async()=>{calls++;throw limited(1000);},wait:async()=>{time+=90001;controller.abort(reason);}}),caught=>caught===reason);
+  assert.equal(calls,1);
+});
+
 test('three unsuccessful reads preserve the last typed error and cannot make a fourth attempt',async()=>{
   const errors=[limited(1000),limited(1000),limited(1000)];let time=0,calls=0,waits=0;
   await assert.rejects(readLinkedMarket(ticker,{now:()=>time,read:async()=>{throw errors[calls++];},wait:async delay=>{waits++;time+=delay;}}),error=>error===errors[2]&&error instanceof DataResponseError);
