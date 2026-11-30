@@ -10,7 +10,7 @@ RUN npm pkg delete dependencies.next dependencies.react dependencies.react-dom d
     && mkdir -p /tmp/market-lab-models
 
 FROM gcr.io/distroless/nodejs26-debian13@sha256:9b945e92c1b5463a4b75f11e8417515e4bea7355f6adfd79ec220fbbe905dda8 AS node-runtime
-FROM gcr.io/distroless/base-nossl-debian13@sha256:e6b0f82595aa1edde72c8054de7a9dca30f0f8f54820c37a167c0ddfc21c5c67 AS runtime
+FROM gcr.io/distroless/base-nossl-debian13@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5 AS runtime
 ENV PATH=/nodejs/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 COPY --from=node-runtime /nodejs /nodejs
 COPY --from=node-runtime /usr/lib/*-linux-gnu/libatomic.so.1* /usr/lib/*-linux-gnu/libgcc_s.so.1 /usr/lib/*-linux-gnu/libgomp.so.1* /usr/lib/*-linux-gnu/libstdc++.so.6* /usr/lib/

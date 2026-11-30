@@ -23,7 +23,7 @@ test('signed stable zlib backport is pinned before build tools and never copied 
   }
 });
 
-const runtime = 'gcr.io/distroless/base-nossl-debian13@sha256:e6b0f82595aa1edde72c8054de7a9dca30f0f8f54820c37a167c0ddfc21c5c67';
+const runtime = 'gcr.io/distroless/base-nossl-debian13@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5';
 
 function assertMinimalRuntime(source, stage) {
   assert.ok(stage.startsWith('FROM runtime'));
