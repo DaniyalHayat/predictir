@@ -5,6 +5,7 @@ import {Activity,ArrowLeft,ArrowUpRight,Bitcoin,BookOpen,Check,ChevronDown,Cloud
   Leaf,Loader2,MessageSquare,Music2,Plane,RefreshCw,Search,Trophy,Landmark,X,Palette,ChartNoAxesCombined,Wallet,LayoutDashboard,UserRound,Bookmark} from 'lucide-react';
 import {api,openEventStream,cents,count,dollars,percent,dateLabel} from './api.mjs';
 import {initialSelection,selectionReducer,contractTitle,contractExchangeURL,refreshMarketRows} from './selection';
+import {readLinkedMarket} from './market-navigation.mjs';
 import QuoteComparison from './QuoteComparison';
 import Modal from './Modal';
 import useOpinions from './useOpinions.jsx';
@@ -254,10 +255,14 @@ export default function App({paperWorkspace=false,privateControls=<></>}={}) {
       const controller=new AbortController();
       restoringMarket.current=controller;
       try{
-        const value=await api('/api/workspace/context?ticker='+encodeURIComponent(ticker),{signal:controller.signal});
+        const market=await readLinkedMarket(ticker,{
+          read:()=>api('/api/workspace/context?ticker='+encodeURIComponent(ticker),{signal:controller.signal}),
+          signal:controller.signal,
+          onWait:()=>setNavigationError('Requests are temporarily paused. This contract will reopen after the wait.'),
+        });
         if(controller.signal.aborted)return;
-        if(value.market?.ticker!==ticker)throw new Error('Could not verify the linked contract.');
-        select(value.market,{fromHistory:true});
+        setNavigationError('');
+        select(market,{fromHistory:true});
       }catch(error){
         if(!controller.signal.aborted)setNavigationError(error.message);
       }
