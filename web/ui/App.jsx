@@ -210,7 +210,7 @@ export default function App({paperWorkspace=false,privateControls=<></>}={}) {
   const account=useAccount();
   const paperLedger=usePaperLedger();
   const [category,setCategory]=useState('discover'),[markets,setMarkets]=useState([]),[query,setQuery]=useState(''),[listLabel,setListLabel]=useState('Discover'),
-    [listLoading,setListLoading]=useState(true),[listError,setListError]=useState(''),[coverage,setCoverage]=useState(null),[rowLimit,setRowLimit]=useState(marketPageSize),
+    [listLoading,setListLoading]=useState(true),[listError,setListError]=useState(''),[catalogRetryAt,setCatalogRetryAt]=useState(0),[coverage,setCoverage]=useState(null),[rowLimit,setRowLimit]=useState(marketPageSize),
     [selection,dispatch]=useReducer(selectionReducer,initialSelection),[history,setHistory]=useState(null),[tab,setTab]=useState('overview'),
     [researchPending,setResearchLoading]=useState(false),[streamStatus,setStreamStatus]=useState('Connecting'),[paused,setPaused]=useState(false),
     [assistant,setAssistant]=useState(false),[journal,setJournal]=useState(false),[sources,setSources]=useState(false),[sourceStatus,setSourceStatus]=useState(null),[attribution,setAttribution]=useState(null),
@@ -219,7 +219,7 @@ export default function App({paperWorkspace=false,privateControls=<></>}={}) {
     [preferenceError,setPreferenceError]=useState(false),[paperPreset,setPaperPreset]=useState(null),[navigationError,setNavigationError]=useState(''),[navigationWaiting,setNavigationWaiting]=useState(null),
     [archiveOpen,setArchiveOpen]=useState(false),[archiveResult,setArchiveResult]=useState(null),[archiveError,setArchiveError]=useState(''),[archiveQuery,setArchiveQuery]=useState(''),[accountOpen,setAccountOpen]=useState(false),[executionContext,setExecutionContext]=useState(null);
   const search=useRef(null),listIntent=useRef(0),listRoot=useRef(null),lookupRequest=useRef(null),archiveRequest=useRef(null),assistantSequence=useRef(0);
-  const restoringMarket=useRef(null),marketRows=useRef(markets);
+  const restoringMarket=useRef(null),marketRows=useRef(markets),catalogRetryDeadline=useRef(0);
   marketRows.current=markets;
   const refreshAfterEvidence=useRef(null);
   const isDiscovery=category==='discover'&&listLabel!=='Opened from link';
@@ -229,6 +229,19 @@ export default function App({paperWorkspace=false,privateControls=<></>}={}) {
   const activeView=useRef(view);activeView.current=view;
   const closed=Boolean(selection.market&&(['closed','settled','finalized'].includes(selection.market.status)||Date.parse(selection.market.close_time)<=clock));
   const researchLoading=selection.provisional||researchPending;
+  const catalogRetrySeconds=Math.max(0,Math.ceil((catalogRetryAt-clock)/1000));
+  const noteCatalogError=useCallback(error=>{
+    if(error.status===429&&Number.isFinite(error.retryAfterMs)&&error.retryAfterMs>0){
+      catalogRetryDeadline.current=Math.max(catalogRetryDeadline.current,Date.now()+error.retryAfterMs);
+      setCatalogRetryAt(catalogRetryDeadline.current);
+    }
+    setListError(error.status===429?'Market request limit reached.':error.message);
+  },[]);
+  const clearCatalogError=useCallback(()=>{
+    if(Date.now()<catalogRetryDeadline.current)return;
+    catalogRetryDeadline.current=0;setCatalogRetryAt(0);setListError('');
+  },[]);
+  function retryCatalog(){if(!listLoading&&Date.now()>=catalogRetryDeadline.current)setListRevision(value=>value+1);}
   const cancelLookup=useCallback(()=>{
     if(!lookupRequest.current)return;
     lookupRequest.current.abort();
@@ -279,23 +292,25 @@ export default function App({paperWorkspace=false,privateControls=<></>}={}) {
   useEffect(()=>{const id=setInterval(()=>{if(!document.hidden&&activeView.current!=='ranked')setClock(Date.now());},1000);const key=e=>{if(e.key==='Escape'){setAssistant(false);setJournal(false);setSources(false);setAppearanceOpen(false);setArchiveOpen(false);}if(e.key==='/'&&!['INPUT','TEXTAREA'].includes(document.activeElement?.tagName)&&!document.querySelector('.overlay,.assistant-panel')){e.preventDefault();setView('markets');setMobileDetail(false);requestAnimationFrame(()=>search.current?.focus());}};document.addEventListener('keydown',key);return()=>{clearInterval(id);document.removeEventListener('keydown',key);lookupRequest.current?.abort();};},[]);
   useEffect(()=>{
     const controller=new AbortController(),intent=listIntent.current,keepSelection=Boolean(locationMarket()||selection.ticker&&listLabel!=='Opened from link');
-    setListLoading(true);setListError('');setListLabel(categories.find(c=>c[0]===category)[1]);
+    setListLabel(categories.find(c=>c[0]===category)[1]);
+    if(Date.now()<catalogRetryDeadline.current){setListLoading(false);return()=>controller.abort();}
+    setListLoading(true);setListError('');
     api('/api/workspace/markets?category='+category,{signal:controller.signal,timeoutMs:20000}).then(value=>{
       if(controller.signal.aborted||intent!==listIntent.current)return;
-      setMarkets(value.markets);setCoverage(value);
+      setMarkets(value.markets);setCoverage(value);clearCatalogError();
       if(value.markets.length&&!keepSelection&&!locationMarket())select(value.markets[0],{openDetail:false,provisional:true});
-    }).catch(e=>{if(e.name!=='AbortError'&&!controller.signal.aborted)setListError(e.message);}).finally(()=>{if(!controller.signal.aborted)setListLoading(false);});
+    }).catch(e=>{if(e.name!=='AbortError'&&!controller.signal.aborted&&intent===listIntent.current)noteCatalogError(e);}).finally(()=>{if(!controller.signal.aborted)setListLoading(false);});
     return()=>controller.abort();
-  },[category,listRevision]);
+  },[category,listRevision,noteCatalogError,clearCatalogError]);
   useEffect(()=>{
     if(view!=='markets'||listLoading||listLabel==='Opened from link')return;
     const controller=new AbortController();let busy=false;
-    const refresh=async()=>{if(document.hidden||busy)return;busy=true;const intent=listIntent.current;
-      try{const value=await api('/api/workspace/markets?category='+category,{signal:controller.signal,timeoutMs:20000});if(!controller.signal.aborted&&intent===listIntent.current){setMarkets(current=>refreshMarketRows(current,value.markets));setCoverage(value);setListError('');if(!selection.ticker&&value.markets.length&&!locationMarket())select(value.markets[0],{openDetail:false,provisional:true});}}
-      catch{}finally{busy=false;}};
+    const refresh=async()=>{if(document.hidden||busy||Date.now()<catalogRetryDeadline.current)return;busy=true;const intent=listIntent.current;
+      try{const value=await api('/api/workspace/markets?category='+category,{signal:controller.signal,timeoutMs:20000});if(!controller.signal.aborted&&intent===listIntent.current){setMarkets(current=>refreshMarketRows(current,value.markets));setCoverage(value);clearCatalogError();if(!selection.ticker&&value.markets.length&&!locationMarket())select(value.markets[0],{openDetail:false,provisional:true});}}
+      catch(error){if(!controller.signal.aborted&&intent===listIntent.current&&error.status===429)noteCatalogError(error);}finally{busy=false;}};
     const timer=setInterval(refresh,coverage?.stale?8000:listError||isDiscovery?30000:60000);document.addEventListener('visibilitychange',refresh);
     return()=>{controller.abort();clearInterval(timer);document.removeEventListener('visibilitychange',refresh);};
-  },[category,view,listLoading,listLabel,coverage?.stale,listError,isDiscovery,selection.ticker,select]);
+  },[category,view,listLoading,listLabel,coverage?.stale,listError,isDiscovery,selection.ticker,select,noteCatalogError,clearCatalogError]);
   useEffect(()=>{
     const {ticker,generation,provisional}=selection;
     if(!ticker||!provisional||view!=='markets')return;
@@ -417,12 +432,12 @@ export default function App({paperWorkspace=false,privateControls=<></>}={}) {
       {view==='ranked'?<Recommendations category={category==='discover'?'sports':category} categoryName={category==='discover'?'Sports':categories.find(row=>row[0]===category)?.[1]} model={preferences.model} onOpen={openRecommendation}/>:view==='portfolio'?<Portfolio paperLedger={paperLedger} reviews={reviews} onOpen={openFromWorkspace} onMarkets={()=>setView('markets')} clock={clock} model={preferences.model} theme={preferences.theme}/>:<div className="workspace-columns"><section className="market-list" aria-label="Market list">
         <div className="market-list-heading">
           <div><h1>{listLabel}</h1><span role="status">{listLoading?'Loading contracts…':`${filtered.length} ${filtered.length===1?'contract':'contracts'}`}</span></div>
-          <button className="icon-button" aria-label={isDiscovery?'Shuffle markets':'Refresh market list'} title={isDiscovery?'Shuffle markets':'Refresh market list'} aria-disabled={listLoading} onClick={()=>{if(!listLoading)setListRevision(v=>v+1);}}><RefreshCw size={17} className={listLoading?'spin':''}/></button>
+          <button className="icon-button" aria-label={isDiscovery?'Shuffle markets':'Refresh market list'} title={isDiscovery?'Shuffle markets':'Refresh market list'} disabled={listLoading||catalogRetrySeconds>0} aria-disabled={listLoading||catalogRetrySeconds>0} onClick={retryCatalog}><RefreshCw size={17} className={listLoading?'spin':''}/></button>
         </div>
         <form className="market-search" onSubmit={lookup}><Search size={17}/><label className="sr-only" htmlFor="market-search">Search contracts. Press Enter to open an exchange link or ticker.</label><input id="market-search" ref={search} value={query} onChange={e=>{setQuery(e.target.value);setRowLimit(marketPageSize);}} placeholder="Search or paste a link and press Enter"/><kbd>/</kbd></form>
         <div className="list-columns"><span>Contract</span><span>YES / NO asks</span></div>
         <div className="market-rows" ref={listRoot} aria-busy={listLoading&&!displayed.length}>
-          {listError&&<div className="notice error" role="alert">{listError}<button className="text-button" onClick={()=>setListRevision(v=>v+1)}>Try again</button></div>}
+          {listError&&<div className="notice error" role="alert">{listError}{catalogRetrySeconds>0&&<span aria-live="off"> Try again in {catalogRetrySeconds} seconds.</span>}<button className="text-button" disabled={listLoading||catalogRetrySeconds>0} onClick={retryCatalog}>Try again</button></div>}
           {listLoading&&!displayed.length&&<div className="list-loading"><Loader2 size={18} className="spin"/><span>Loading exchange contracts</span></div>}
           {displayed.map(row=>{
             const selected=row.ticker===selection.ticker;
