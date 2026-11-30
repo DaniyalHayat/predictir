@@ -67,6 +67,8 @@ class EquityResearchPipeline:
         for series in self.series_tickers or [None]:
             metadata = self.client.get_series(series) if series else {}
             markets = self.client.get_active_markets(series_ticker=series, limit=self.limit)
+            if series and not markets:
+                raise ValueError(f"No open markets were returned for series {series}.")
             retrieved_at = datetime.now(timezone.utc).isoformat()
             for market in markets:
                 ticker = market.get("ticker")

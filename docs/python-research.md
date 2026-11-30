@@ -12,7 +12,7 @@ python -m predictir --live --series KXTSAW --limit 25 --output-dir outputs
 
 Choose current series from the exchange and repeat `--series` to compare several. `--limit` applies to each selected series. Without a series filter, live mode reads the general open-market listing. Series categories come from exchange metadata. Equity readthrough remains empty for live records.
 
-Live failures and empty results stop the export. Every record identifies its data mode. Live rows include the source URL and retrieval time. Listing quotes may lag the exchange. The separate order-book reader preserves subcent prices and fractional contract sizes.
+Live failures and empty results stop the export, including an empty series in a multi-series request. Every record identifies its data mode. Live rows include the source URL and retrieval time. Listing quotes may lag the exchange. The separate order-book reader preserves subcent prices and fractional contract sizes.
 
 The metrics use cents per $1 contract, percentage points and bits. Missing, zero-sided, crossed and out-of-range quotes have unavailable midpoint metrics. Positive locked quotes retain a zero spread. Midpoint entropy describes the quoted binary distribution. Forecast calibration requires observed outcomes and separate validation.
 
