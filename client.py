@@ -1,5 +1,10 @@
 import time
 import logging
+import math
+import re
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from email.utils import parsedate_to_datetime
 from typing import Dict, List, Optional, Any
 import requests
 
@@ -7,15 +12,16 @@ logger = logging.getLogger(__name__)
 
 
 class PredictirResearchClient:
-    """
-    REST API v2 Client for Kalshi Exchange Data.
-    Designed for Equity Research high-frequency data ingestion (Markets, Orderbooks, Trades, Candlesticks).
-    Includes built-in rate-limit backoff and synthetic fallback for offline modeling.
-    """
+    """Read public Kalshi markets, order books and trades with bounded retries."""
 
-    BASE_URL = "https://api.elections.kalshi.com/trade-api/v2"
+    BASE_URL = "https://external-api.kalshi.com/trade-api/v2"
+    MAX_PAGES = 100
 
     def __init__(self, api_key: Optional[str] = None, timeout: int = 10):
+        if api_key:
+            raise ValueError("This public-data client does not accept API keys. Remove api_key.")
+        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be a positive number.")
         self.session = requests.Session()
         self.timeout = timeout
         headers = {
@@ -23,28 +29,67 @@ class PredictirResearchClient:
             "Content-Type": "application/json",
             "User-Agent": "EquityResearch-GamingLodging-Monitor/1.0"
         }
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
         self.session.headers.update(headers)
+
+    @staticmethod
+    def _retry_delay(response: requests.Response, attempt: int) -> float:
+        value = response.headers.get("Retry-After", "")
+        try:
+            delay = float(value)
+        except (TypeError, ValueError):
+            try:
+                retry_at = parsedate_to_datetime(value)
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=timezone.utc)
+                delay = (retry_at - datetime.now(timezone.utc)).total_seconds()
+            except (TypeError, ValueError, OverflowError):
+                delay = 2 ** attempt
+        if not math.isfinite(delay) or delay < 0:
+            delay = 2 ** attempt
+        return delay
 
     def _get(self, endpoint: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         url = f"{self.BASE_URL}/{endpoint.lstrip('/')}"
         for attempt in range(3):
             try:
                 response = self.session.get(url, params=params, timeout=self.timeout)
-                if response.status_code == 429:
-                    sleep_time = 2 ** attempt
-                    logger.warning(f"Rate limited. Backing off for {sleep_time}s...")
-                    time.sleep(sleep_time)
-                    continue
-                response.raise_for_status()
-                return response.json()
-            except requests.RequestException as e:
-                logger.debug(f"API request attempt {attempt + 1} failed ({url}): {e}")
+            except (requests.ConnectionError, requests.Timeout):
                 if attempt == 2:
                     raise
-                time.sleep(1)
-        return {}
+                logger.warning("Public API connection failed; retrying.")
+                time.sleep(2 ** attempt)
+                continue
+            if response.status_code == 429 or 500 <= response.status_code < 600:
+                if attempt == 2:
+                    response.raise_for_status()
+                sleep_time = self._retry_delay(response, attempt)
+                if sleep_time > 60:
+                    response.raise_for_status()
+                logger.warning("Public API returned HTTP %s; retrying in %s seconds.", response.status_code, sleep_time)
+                time.sleep(sleep_time)
+                continue
+            response.raise_for_status()
+            try:
+                data = response.json()
+            except ValueError:
+                raise ValueError("Public API returned invalid JSON.") from None
+            if not isinstance(data, dict):
+                raise ValueError("Public API returned a non-object response.")
+            return data
+        raise RuntimeError("Public API request attempts exhausted.")
+
+    @staticmethod
+    def _ticker(value: str) -> str:
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,140}", value):
+            raise ValueError("Use an exact market or series ticker.")
+        return value
+
+    @staticmethod
+    def _records(data: Dict[str, Any], name: str) -> List[Dict[str, Any]]:
+        rows = data.get(name)
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError(f"Public API returned an invalid {name} list.")
+        return rows
 
     def get_active_markets(
         self,
@@ -53,49 +98,106 @@ class PredictirResearchClient:
         limit: int = 100
     ) -> List[Dict[str, Any]]:
         """Fetches active prediction markets with pagination support."""
+        if type(limit) is not int or limit <= 0:
+            raise ValueError("limit must be a positive integer.")
+        if status not in {"unopened", "open", "paused", "closed", "settled"}:
+            raise ValueError("Choose a supported market status.")
+        if series_ticker is not None:
+            self._ticker(series_ticker)
         markets: List[Dict[str, Any]] = []
         cursor: Optional[str] = None
+        seen_tickers = set()
+        seen_cursors = set()
 
-        while True:
-            params: Dict[str, Any] = {"limit": limit, "status": status}
+        for _ in range(self.MAX_PAGES):
+            params: Dict[str, Any] = {"limit": min(1000, limit - len(markets)), "status": status}
             if series_ticker:
                 params["series_ticker"] = series_ticker
             if cursor:
                 params["cursor"] = cursor
 
             data = self._get("/markets", params=params)
-            batch = data.get("markets", [])
-            markets.extend(batch)
+            batch = self._records(data, "markets")
+            before = len(markets)
+            for market in batch:
+                ticker = self._ticker(market.get("ticker"))
+                if ticker not in seen_tickers:
+                    markets.append(market)
+                    seen_tickers.add(ticker)
 
             cursor = data.get("cursor")
+            if cursor is not None and not isinstance(cursor, str):
+                raise ValueError("Public API returned an invalid pagination cursor.")
             if not cursor or len(markets) >= limit:
-                break
+                return markets[:limit]
+            if cursor in seen_cursors or len(markets) == before:
+                raise ValueError("Public API pagination did not advance.")
+            seen_cursors.add(cursor)
+        raise ValueError("Market scan reached its page limit. Narrow the series filter.")
 
-        return markets[:limit]
+    def get_series(self, series_ticker: str) -> Dict[str, Any]:
+        """Read the exchange's series title and category."""
+        ticker = self._ticker(series_ticker)
+        series = self._get(f"/series/{ticker}").get("series")
+        if not isinstance(series, dict) or series.get("ticker") != ticker:
+            raise ValueError("Public API returned mismatched series metadata.")
+        return series
 
     def get_orderbook(self, ticker: str, depth: int = 10) -> Dict[str, Any]:
-        """Fetches level-2 orderbook depth (Yes/No bids) for liquidity & spread analysis."""
+        """Return public YES/NO bid levels in cents and contract quantities."""
+        self._ticker(ticker)
+        if type(depth) is not int or not 0 <= depth <= 100:
+            raise ValueError("depth must be an integer between 0 and 100.")
         data = self._get(f"/markets/{ticker}/orderbook", params={"depth": depth})
-        return data.get("orderbook", {"yes": [], "no": []})
+        fixed_point = "orderbook_fp" in data
+        raw = data.get("orderbook_fp" if fixed_point else "orderbook")
+        if not isinstance(raw, dict):
+            raise ValueError("Public API returned an invalid order book.")
+        result = {}
+        for side in ("yes", "no"):
+            levels = raw.get(side + "_dollars" if fixed_point else side)
+            if not isinstance(levels, list):
+                raise ValueError("Public API returned invalid bid levels.")
+            normalized = []
+            for level in levels:
+                if not isinstance(level, list) or len(level) != 2 or any(isinstance(value, bool) for value in level):
+                    raise ValueError("Public API returned an invalid bid level.")
+                try:
+                    price, quantity = (Decimal(str(value)) for value in level)
+                except InvalidOperation:
+                    raise ValueError("Public API returned nonnumeric bid levels.") from None
+                ceiling = 1 if fixed_point else 100
+                if not price.is_finite() or not quantity.is_finite() or not 0 <= price <= ceiling or quantity <= 0:
+                    raise ValueError("Public API returned out-of-range bid levels.")
+                price_cents = float(price * 100 if fixed_point else price)
+                contracts = float(quantity)
+                if not math.isfinite(contracts):
+                    raise ValueError("Public API returned out-of-range bid quantity.")
+                normalized.append([price_cents, contracts])
+            result[side] = sorted(normalized)
+        return result
 
     def get_market_trades(self, ticker: str, limit: int = 100) -> List[Dict[str, Any]]:
         """Fetches recent executions from the public trade tape for volume velocity metrics."""
+        self._ticker(ticker)
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError("Trade limit must be an integer between 1 and 1000.")
         data = self._get("/markets/trades", params={"ticker": ticker, "limit": limit})
-        return data.get("trades", [])
+        return self._records(data, "trades")
 
     @staticmethod
     def generate_sample_sector_dataset() -> List[Dict[str, Any]]:
         """
-        Generates a realistic calibrated dataset across Gaming (OSB Sports/Events)
+        Generates an illustrative dataset across Gaming (OSB Sports/Events)
         and Lodging (TSA Travel / Macro Consumer) verticals for offline Excel modeling
-        and deterministic unit testing when API credentials or live endpoints are offline.
+        and deterministic unit testing.
         """
         return [
             {
                 "ticker": "KXNFL-SB61-KC",
                 "title": "Kansas City to win Pro Football Championship",
                 "category": "Sports / OSB Comp",
-                "equity_Readthrough": "DKNG, FLUT, MGM, CZR",
+                "equity_readthrough": "DKNG, FLUT, MGM, CZR",
                 "yes_bid": 18,
                 "yes_ask": 19,
                 "no_bid": 81,
@@ -110,7 +212,7 @@ class PredictirResearchClient:
                 "ticker": "KXNBA-FINALS-BOS",
                 "title": "Boston to win Pro Basketball Finals",
                 "category": "Sports / OSB Comp",
-                "equity_Readthrough": "DKNG, FLUT, PENN",
+                "equity_readthrough": "DKNG, FLUT, PENN",
                 "yes_bid": 26,
                 "yes_ask": 27,
                 "no_bid": 73,
@@ -125,7 +227,7 @@ class PredictirResearchClient:
                 "ticker": "KXTSA-THROUGHPUT-3M",
                 "title": "TSA Daily Passenger Throughput > 3.0M Peak",
                 "category": "Travel & Lodging Demand",
-                "equity_Readthrough": "MAR, HLT, H, HST, RHP",
+                "equity_readthrough": "MAR, HLT, H, HST, RHP",
                 "yes_bid": 64,
                 "yes_ask": 66,
                 "no_bid": 34,
@@ -138,9 +240,9 @@ class PredictirResearchClient:
             },
             {
                 "ticker": "KXCPI-YOY-ABOVE-2.5",
-                "title": "USHeadline CPI YoY > 2.5% (Discretionary Spend Proxy)",
+                "title": "US Headline CPI YoY > 2.5% (Discretionary Spend Proxy)",
                 "category": "Macro / Consumer Discretionary",
-                "equity_Readthrough": "WYNN, LVS, CCL, RCL",
+                "equity_readthrough": "WYNN, LVS, CCL, RCL",
                 "yes_bid": 41,
                 "yes_ask": 43,
                 "no_bid": 57,
@@ -155,7 +257,7 @@ class PredictirResearchClient:
                 "ticker": "KXF1-LASVEGAS-ATTEND",
                 "title": "Las Vegas Strip Q4 Major Event Peak Demand Index",
                 "category": "Las Vegas Strip / Integrated Resorts",
-                "equity_Readthrough": "MGM, CZR, WYNN, VICI",
+                "equity_readthrough": "MGM, CZR, WYNN, VICI",
                 "yes_bid": 71,
                 "yes_ask": 73,
                 "no_bid": 27,
