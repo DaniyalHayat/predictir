@@ -55,6 +55,8 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Install locked dependencies
         run: npm ci
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
       - name: Check Railway Dockerfile compatibility
         run: node tools/check_railway_dockerfile.mjs
       - name: Verify public browser assets
