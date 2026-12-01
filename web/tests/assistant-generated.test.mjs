@@ -35,6 +35,77 @@ function fixture(){
   return {calls,deps,request};
 }
 
+function azureCitationFixture({researchChanges={},retained={ticker,citations:[]}}={}){
+  const f=fixture(),origin='https://front-fixture.region.azurecontainerapps.io',client=f.deps.createClient;
+  f.deps.env={...env,PREDICTIR_MODE:'live',APP_ORIGIN:origin,MARKET_BACKEND_URL:'https://backend-fixture.internal.test.region.azurecontainerapps.io',AI_GATEWAY_API_KEY:'fixture-ai-gateway-key-'.repeat(3)};
+  f.deps.countryLookup=async()=> 'US';
+  f.deps.fetcher=async(url,options)=>{assert.equal(url.pathname,'/internal/assistant/reserve-azure');f.calls.quotas.push(JSON.parse(options.body).kind);return {allowed:true};};
+  f.deps.createClient=async()=>{
+    const current=await client(),read=current.callTool;
+    current.callTool=async input=>{
+      if(input.name==='search_retained_evidence')return packet(retained);
+      const value=JSON.parse((await read(input)).content[0].text);
+      return packet(input.name==='get_research'?{...value,...researchChanges}:value);
+    };
+    return current;
+  };
+  f.calls.providerFacts=[];
+  f.deps.foundryFetcher=async(_url,options)=>{
+    f.calls.providerFacts.push(JSON.parse(JSON.parse(options.body).messages[1].content).verified_source_readback);
+    return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content:'The application remains under review. An approval order before the deadline is required.'}}]});
+  };
+  return {...f,run:async()=>assistantResponse(new Request(origin+'/api/assistant',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','X-Forwarded-For':'192.0.2.1'},body:await f.request().text()}),f.deps)};
+}
+
+test('Azure generated answers retain supplied dated reporting and retained citations when provider prose omits every URL',async()=>{
+  const now=Date.now(),published_at=new Date(now-3600000).toISOString(),retrieved_at=new Date(now).toISOString();
+  const report='https://www.espn.com/fixture-application-report',retainedURL='https://www.reuters.com/fixture-application-record';
+  const f=azureCitationFixture({researchChanges:{evidence:[{title:'Dated application report',url:report,publisher:'ESPN fixture',excerpt:'The application remains under review.',match_scope:'related',published_at,retrieved_at}],sources:[{label:'ESPN fixture',url:report}]},
+    retained:{ticker,citations:[{ticker,title:'Retained application record',url:retainedURL,publisher:'Reuters fixture',text:'The named filing remains under review.',published_at,retrieved_at,expires_at:new Date(now+60000).toISOString()}]}});
+  const response=await f.run(),answer=await response.text();
+  assert.equal(response.status,200);assert.equal(response.headers.get('x-research-model'),'azure-generated');
+  assert.equal(f.calls.providerFacts.length,1);assert.ok(f.calls.providerFacts[0].includes(report));assert.ok(f.calls.providerFacts[0].includes(retainedURL));
+  assert.ok(citations(answer).has(report));assert.ok(citations(answer).has(retainedURL));assert.ok(citations(answer).has(source));
+  assert.match(answer,/Related context.*Dated application report/);assert.match(answer,/Retained source record.*Retained application record/);
+  assert.ok(answer.includes(published_at));assert.ok(answer.includes(retrieved_at));assert.match(answer,/does not establish.*independent probability/i);
+  assert.deepEqual(f.calls.quotas,['research','foundry']);
+});
+
+test('Azure generation keeps an explicit evidence gap when only settlement or exchange metadata was supplied',async()=>{
+  const metadata='https://external-api.kalshi.com/trade-api/v2/markets/'+ticker;
+  const f=azureCitationFixture({researchChanges:{evidence:[],sources:[{label:'Kalshi contract metadata',url:metadata}]}});
+  const response=await f.run(),answer=await response.text();
+  assert.equal(response.status,200);assert.equal(f.calls.providerFacts.length,1);
+  assert.match(answer,/No additional dated source citation.*this check/i);
+  assert.match(answer,/Settlement.*exchange metadata.*independent outcome evidence/i);
+  assert.deepEqual([...citations(answer)],[source]);assert.deepEqual(f.calls.quotas,['research','foundry']);
+});
+
+test('Azure retained citations exclude unsafe, expired and foreign records and remain bounded',async()=>{
+  const now=Date.now(),retrieved_at=new Date(now).toISOString(),expires_at=new Date(now+60000).toISOString();
+  const row=url=>({ticker,title:'Fixture record '+'x'.repeat(500),url,publisher:'Fixture publisher',text:'The named filing remains under review.',retrieved_at,expires_at});
+  const excluded=['https://private.example/portfolio','https://public.example/record?token=private-sentinel','https://api.spotify.com/v1/record','https://www.reuters.com/expired-fixture','https://www.reuters.com/foreign-fixture'];
+  const valid=Array.from({length:8},(_,index)=>'https://www.reuters.com/fixture-record-'+index+'?'+'q='.repeat(200));
+  const f=azureCitationFixture({researchChanges:{evidence:[]},retained:{ticker,citations:[...excluded.slice(0,3).map(row),{...row(excluded[3]),expires_at:new Date(now-1).toISOString()},{...row(excluded[4]),ticker:'ANOTHER-CONTRACT'},...valid.map(row)]}});
+  const answer=await (await f.run()).text(),trail=answer.split('## Source trail')[1];
+  assert.ok(trail);assert.ok(Buffer.byteLength(trail)<=5000);assert.ok(citations(trail).size>0&&citations(trail).size<=4);
+  for(const url of excluded)assert.ok(!answer.includes(url),url);
+  assert.equal(f.calls.providerFacts.length,1);assert.deepEqual(f.calls.quotas,['research','foundry']);
+});
+
+test('stale reporting and malformed optional source lists cannot become current Azure citations or break generation',async()=>{
+  const now=Date.now(),url='https://www.reuters.com/stale-fixture-record';
+  for(const options of [
+    {researchChanges:{as_of:new Date(now-91000).toISOString(),evidence:[{title:'Stale fixture report',url,published_at:new Date(now-120000).toISOString()}]},retained:{ticker,citations:[{ticker,title:'Future retained record',url,text:'Fixture only',retrieved_at:new Date(now+3600000).toISOString(),expires_at:new Date(now+7200000).toISOString()}]}},
+    {researchChanges:{evidence:{}},retained:{ticker,citations:{}}},
+  ]){
+    const f=azureCitationFixture(options),response=await f.run(),answer=await response.text();
+    assert.equal(response.status,200);assert.equal(response.headers.get('x-research-model'),'azure-generated');
+    assert.ok(!answer.includes(url));assert.match(answer,/No additional dated source citation.*this check/i);
+    assert.equal(f.calls.providerFacts.length,1);assert.deepEqual(f.calls.quotas,['research','foundry']);
+  }
+});
+
 test('a normal explicit AI analysis reserves its allowance and retains useful grounded explanation without fabricated trading claims',async()=>{
   const f=fixture(),response=await assistantResponse(f.request(),f.deps),answer=await response.text();
   assert.equal(response.status,200);assert.equal(response.headers.get('x-research-model'),'google/gemini-2.5-flash-lite');
