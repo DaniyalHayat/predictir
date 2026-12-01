@@ -7,6 +7,7 @@
   background: var(--panel);
   box-shadow: -18px 0 40px #0003;
 }
+.assistant-provenance { font-size: 11px; color: var(--muted); margin-block: 0 10px; }
 [data-theme="light"] .assistant-workbench { --explain-mark: #5c399b; }
 .assistant-workbench .assistant-heading { height: 68px; padding: 0 18px; }
 .assistant-heading .assistant-brand { gap: 10px; align-items: center; }
