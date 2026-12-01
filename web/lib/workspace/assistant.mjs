@@ -16,6 +16,7 @@ import {assistantContext} from './assistant-context.mjs';
 import {binaryBreakEvenExplanation} from './paper-scenario.mjs';
 import {safePublicURL} from './source-ranking.mjs';
 import {generateAzureExplanation} from './azure-assistant.mjs';
+import {cloudflareAccess} from '../cloudflare/ingress.mjs';
 const MODEL='google/gemini-2.5-flash-lite';
 const sourceLinks=sources=>'Sources checked: '+sources.map(({url,label})=>'['+(String(label||new URL(url).hostname).replace(/[\[\]\r\n]/g,' ').slice(0,100))+']('+url.replaceAll('(','%28').replaceAll(')','%29')+')').join(', ');
 const money=value=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(value);
@@ -361,7 +362,13 @@ export async function assistantResponse(request,{createClient,generate=streamTex
   try{
     const edition=azureMode(env.PREDICTIR_MODE||null);
     if(edition==='replay')return azureFailure('The assistant is unavailable in the replay edition.',404);
-    const origin=request.headers.get('origin'),own=new URL(request.url).origin;
+    const origin=request.headers.get('origin'),own=env.PREDICTIR_HOSTING==='cloudflare'?env.APP_ORIGIN:new URL(request.url).origin;
+    const worker=env.PREDICTIR_HOSTING==='cloudflare'?cloudflareAccess(request.headers):null;
+    if(worker){
+      if(worker.status!==200)return Response.json({error:'This service is unavailable in your region'},{status:worker.status,headers:PRIVATE_HEADERS});
+      if(!origin||!applicationOriginMatches(origin,env.APP_ORIGIN)||request.headers.get('sec-fetch-site')==='cross-site')
+        return Response.json({error:'Open the assistant from the app.'},{status:403,headers:PRIVATE_HEADERS});
+    }
     if(edition==='live'){
       if(request.method!=='POST')return azureFailure('Method not allowed.',405);
       if(!origin||origin!==azureOrigin(env.APP_ORIGIN||'')||request.headers.get('sec-fetch-site')==='cross-site')return azureFailure('Open the assistant from the app.',403);
@@ -388,7 +395,7 @@ export async function assistantResponse(request,{createClient,generate=streamTex
     const {ticker,messages,model:researchModel,executionControls,panel,detail}=input,backend=env.MARKET_BACKEND_URL,secret=env.ASSISTANT_SERVICE_SECRET;
     if(!backend||!secret)return Response.json({error:'The research assistant is not connected yet. Market research remains available.'},{status:503});
     const address=new URL(backend);if(address.protocol!=='https:'&&!['localhost','127.0.0.1'].includes(address.hostname))throw new Error('The backend address is invalid');
-    const forwarded=env.VERCEL==='1'?request.headers.get('x-vercel-forwarded-for')?.split(',')[0]?.trim():null;
+    const forwarded=worker?.ip||(env.VERCEL==='1'?request.headers.get('x-vercel-forwarded-for')?.split(',')[0]?.trim():null);
     const trustedIp=isIP(forwarded||'')?forwarded:null;
     const fingerprint=createHash('sha256').update(secret+new Date().toISOString().slice(0,10)+(trustedIp||'unknown')).digest('hex');
     const headers={Authorization:'Bearer '+secret,'Content-Type':'application/json'};
@@ -399,9 +406,11 @@ export async function assistantResponse(request,{createClient,generate=streamTex
     const mathIntent=/^explain the probability range and costs[.!?]?$/i.test(question);
     const reserve=()=>fetcher(new URL('/internal/assistant/reserve',backend),{method:'POST',headers,body:JSON.stringify({fingerprint}),signal:AbortSignal.timeout(12000)});
     const guided=Boolean(panel||detail==='full')&&!generatedAnalysis&&!contractIntent&&!executionIntent&&!mathIntent;
+    if(worker&&!/^[\x21-\x7e]{32,8192}$/.test(env.AI_GATEWAY_API_KEY||'')&&!canary&&!guided&&!contractIntent&&!executionIntent&&!mathIntent)
+      return Response.json({error:'AI explanations are not configured on this deployment. The sourced contract analysis remains available.'},{status:503,headers:PRIVATE_HEADERS});
     const automaticAnalysis=panel==='analysis'&&messages.length===1&&
       question===assistantContext('analysis',ticker,{detail}).question;
-    const country=env.VERCEL==='1'?request.headers.get('x-vercel-ip-country'):'US';
+    const country=worker?.country||(env.VERCEL==='1'?request.headers.get('x-vercel-ip-country'):'US');
     const loopback=['localhost','127.0.0.1'].includes(address.hostname);
     if(!createClient&&!generatedAnalysis&&(automaticAnalysis||guided)&&env.MARKET_EDGE_SECRET&&(trustedIp||loopback)){
       const scope={ticker,model:researchModel,executionControls,panel,detail,question};

@@ -3,6 +3,7 @@ import {privateAccessResponse,shareCookieForward,shareAccessEnabled,shareAccessK
 import {traceContext,structuredLog} from '../runtime-observability.mjs';
 import {azureMode,azureOrigin} from './azure-mode.mjs';
 import {azureAccess} from './azure-access.mjs';
+import {cloudflareAccess} from '../cloudflare/ingress.mjs';
 const known=/^\/(?:session|account\/(?:login|logout|profile|portfolio)|health|book|market|markets|trades|history|brief|fees|resolve|stream(?:\/lease)?|portfolio\/stream|journal|paper\/size|export\.xlsx|workspace\/(?:catalog|markets|portfolio-books|context|history|graphql|research|execution-research|position-review|opinions|recommendations|search|sources|attribution|evidence(?:\/search)?)|intelligence(?:\/(?:catalog|series|candles|execution|forward(?:\/(?:start|checkpoint))?))?)$/;
 export const STREAM_CONNECT_TIMEOUT_MS=5000,STREAM_LIFETIME_MS=750000;
 export const STREAM_LEASE_MAX_BYTES=256;
@@ -92,13 +93,15 @@ export async function proxyBackend(request,path,{fetcher=fetch,jsonTimeoutMs=JSO
   if(headlineReplay&&request.method==='POST'&&request.headers.get('content-type')?.split(';',1)[0].trim().toLowerCase()!=='application/json')
     return Response.json({errors:[{message:'Use application/json.'}]},{status:415,headers:{'Cache-Control':'no-store'}});
   if(privateRoute&&request.headers.get('sec-fetch-site')==='cross-site')return Response.json({error:'Open this action from the application.'},{status:403});
-  const origin=request.headers.get('origin'),own=edition&&azureOrigin()||new URL(request.url).origin;
+  const origin=request.headers.get('origin'),own=process.env.PREDICTIR_HOSTING==='cloudflare'?process.env.APP_ORIGIN:edition&&azureOrigin()||new URL(request.url).origin;
   if(origin&&!applicationOriginMatches(origin,own))return Response.json({error:'Use the application origin'},{status:403});
   if(streamLease&&(!origin||request.headers.has('sec-fetch-site')&&request.headers.get('sec-fetch-site')!=='same-origin'))return Response.json({error:'Open this action from the application.'},{status:403});
   if(positionReview&&(request.headers.get('sec-fetch-site')==='cross-site'||!origin&&request.headers.get('sec-fetch-site')!=='same-origin'))
     return Response.json({error:'Open this review from the application.'},{status:403});
   if(privateRoute&&['POST','PUT'].includes(request.method)&&!origin)return Response.json({error:'Use the application origin'},{status:403});
-  const country=request.headers.get('x-vercel-ip-country');
+  const worker=process.env.PREDICTIR_HOSTING==='cloudflare'?cloudflareAccess(request.headers):null;
+  if(worker&&worker.status!==200)return Response.json({error:'This service is unavailable in your region'},{status:worker.status});
+  const country=worker?.country||request.headers.get('x-vercel-ip-country');
   if(process.env.VERCEL==='1'&&!isCountryAllowed(country))return Response.json({error:'This service is unavailable in your region'},{status:403});
   const access=edition==='live'&&route!=='/health'?await azureAccess(request.headers,countryLookup):null;
   if(access&&access.status!==200)return Response.json({error:access.status===403?'This service is unavailable in your region':'The regional access check is temporarily unavailable'},{status:access.status});
@@ -110,7 +113,7 @@ export async function proxyBackend(request,path,{fetcher=fetch,jsonTimeoutMs=JSO
   const streaming=route==='/stream'||route==='/portfolio/stream',trace=traceContext(request.headers);
   if(streaming&&request.method!=='GET')return Response.json({error:'Method not allowed'},{status:405,headers:{'Cache-Control':'no-store'}});
   const headers={'x-market-edge-secret':process.env.MARKET_EDGE_SECRET||'','x-market-country':edition==='live'?access?.country||'':country||'US',
-    'x-market-client-ip':edition==='live'?access?.ip||'local':request.headers.get('x-vercel-forwarded-for')?.split(',')[0]?.trim()||'local',Accept:streaming?'text/event-stream':'application/json',
+    'x-market-client-ip':worker?.ip||(edition==='live'?access?.ip||'local':request.headers.get('x-vercel-forwarded-for')?.split(',')[0]?.trim()||'local'),Accept:streaming?'text/event-stream':'application/json',
     traceparent:trace.traceparent,tracestate:trace.tracestate};
   if(route==='/journal'&&request.headers.get('authorization'))headers.Authorization=request.headers.get('authorization');
   const cookies=shareHeaderForBackend(request.headers.get('cookie'),process.env,now);
