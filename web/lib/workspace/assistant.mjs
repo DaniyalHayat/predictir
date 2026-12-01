@@ -309,7 +309,7 @@ async function azureReadback(request,{ticker,messages,model,executionControls,pa
     let provider;
     const research=packets.get('get_research'),contract=packets.get('get_contract');
     if(wantsGeneration&&research?.ticker===ticker){
-      const generated=await generateAzureExplanation({question,facts:answer,authorize,signal},{env,fetcher:foundryFetcher});
+      const generated=await generateAzureExplanation({question,messages,facts:answer,authorize,signal},{env,fetcher:foundryFetcher});
       const unverifiedForecast=!currentIndependentForecast(research);
       const explanation=generated&&(unverifiedForecast?qualitativeExplanation(generated.text):generated.text);
       if(explanation?.trim()){

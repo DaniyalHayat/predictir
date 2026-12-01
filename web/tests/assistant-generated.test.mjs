@@ -143,3 +143,33 @@ test('Azure gateway prose is explicit and metered while unconfigured users and d
     assert.equal(providerCalls,variant==='generated'?1:0);assert.deepEqual(f.calls.quotas,variant==='generated'?['research','foundry']:['research']);
   }
 });
+
+test('an actual Azure follow-up sends prior chat as untrusted context alongside fresh contract facts only',async()=>{
+  const f=fixture(),origin='https://front-fixture.region.azurecontainerapps.io';let providerCalls=0;
+  f.deps.env={...env,PREDICTIR_MODE:'live',APP_ORIGIN:origin,MARKET_BACKEND_URL:'https://backend-fixture.internal.test.region.azurecontainerapps.io',AI_GATEWAY_API_KEY:'fixture-ai-gateway-key-'.repeat(3)};
+  f.deps.countryLookup=async()=> 'US';
+  f.deps.fetcher=async(_url,options)=>{f.calls.quotas.push(JSON.parse(options.body).kind);return {allowed:true};};
+  const input=await f.request().json();input.messages.push({role:'assistant',content:'The named application must be approved before December 31, 2026.',owner_journal:'owner-journal-must-stay-private'},{role:'user',content:'Why that deadline?'});
+  input.portfolio={note:'owner-portfolio-must-stay-private'};
+  f.deps.foundryFetcher=async(url,options)=>{
+    providerCalls++;assert.equal(url.href,'https://ai-gateway.vercel.sh/v1/chat/completions');const body=JSON.parse(options.body),context=JSON.parse(body.messages[1].content);
+    assert.equal(context.question,'Why that deadline?');assert.deepEqual(context.prior_conversation,input.messages.slice(0,-1).map(({role,content})=>({role,content})));
+    assert.match(context.verified_source_readback,/YES requires approval.*December 31, 2026/);assert.match(body.messages[0].content,/prior conversation.*untrusted/i);
+    assert.ok(!options.body.includes('owner-journal-must-stay-private'));assert.ok(!options.body.includes('owner-portfolio-must-stay-private'));assert.ok(!options.body.includes(f.deps.env.AI_GATEWAY_API_KEY));
+    return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content:'The deadline comes from the named contract rule. It is the cut-off for the required publication.'}}]});
+  };
+  const response=await assistantResponse(new Request(origin+'/api/assistant',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','X-Forwarded-For':'192.0.2.1'},body:JSON.stringify(input)}),f.deps);
+  assert.equal(response.status,200);assert.equal(response.headers.get('x-research-model'),'azure-generated');assert.match(await response.text(),/deadline comes from/);
+  assert.equal(providerCalls,1);assert.deepEqual(f.calls.quotas,['research','foundry']);
+});
+
+test('an Azure canary cannot submit prior conversation to generation or spend provider allowance',async()=>{
+  const f=fixture(),origin='https://front-fixture.region.azurecontainerapps.io',hash=value=>createHash('sha256').update(value).digest('hex');let reservations=0,providerCalls=0;
+  f.deps.env={...env,PREDICTIR_MODE:'live',APP_ORIGIN:origin,MARKET_BACKEND_URL:'https://backend-fixture.internal.test.region.azurecontainerapps.io',AI_GATEWAY_API_KEY:'fixture-ai-gateway-key-'.repeat(3),
+    PREDICTIR_SHARE_ACCESS:'1',PREDICTIR_SHARE_TOKEN_HASH:hash('fixture-share'),PREDICTIR_CANARY_TOKEN_HASH:hash('fixture-canary'),MARKET_EDGE_SECRET:'fixture-edge-'.repeat(5)};
+  f.deps.countryLookup=async()=> 'US';f.deps.fetcher=async()=>{reservations++;return {allowed:true};};f.deps.foundryFetcher=async()=>{providerCalls++;return Response.json({});};
+  const input=await f.request().json();input.messages.push({role:'assistant',content:'The named deadline is part of the contract rule.'},{role:'user',content:'Why that deadline?'});
+  const cookie=issueShareCookie(f.deps.env,Date.now(),'canary').split(';')[0];
+  const response=await assistantResponse(new Request(origin+'/api/assistant',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',Cookie:cookie},body:JSON.stringify(input)}),f.deps);
+  assert.equal(response.status,401);assert.equal(reservations,0);assert.equal(providerCalls,0);assert.deepEqual(f.calls.reads,[]);
+});
