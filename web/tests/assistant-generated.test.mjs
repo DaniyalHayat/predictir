@@ -12,7 +12,7 @@ const toolSchema={type:'object',properties:{ticker:{type:'string'}},required:['t
 const citations=answer=>new Set([...answer.matchAll(/\]\((https:\/\/[^\s)]+)\)/g)].map(([,url])=>new URL(url).href));
 
 function fixture(){
-  const as_of=new Date().toISOString(),calls={generated:0,reads:[],quotas:[]};
+  const as_of=new Date().toISOString(),calls={generated:0,reads:[],toolInputs:[],quotas:[]};
   const research={ticker,title:'Application approval',as_of,opinion:{side:'PASS',reason:'No independent model covers this exact outcome.'},
     forecast:{probability:null,reason:'No independent model covers this exact outcome.'},
     rules:{primary:'YES requires approval of the named application before December 31, 2026.',close_time:'2026-12-31T23:59:00Z',settlement_sources:[{name:'SEC decision record',url:source}]},
@@ -20,7 +20,7 @@ function fixture(){
   const contract={ticker,market:{ticker,title:'Application approval',yes_sub_title:'Application approved by the deadline',close_time:'2026-12-31T23:59:00Z'},
     rules:research.rules,book:{as_of},quotes:{yes_ask_usd:.42,no_ask_usd:.6},sources:[{label:'SEC decision record',url:source}]};
   const deps={env,createClient:async()=>({close:async()=>{},listTools:async()=>({tools:['get_research','get_contract'].map(name=>({name,inputSchema:toolSchema}))}),
-    callTool:async({name})=>{calls.reads.push(name);return packet(name==='get_contract'?contract:research);}}),
+    callTool:async({name,arguments:input})=>{calls.reads.push(name);calls.toolInputs.push({name,input});return packet(name==='get_contract'?contract:research);}}),
     fetcher:async(url,options)=>{calls.quotas.push(url.pathname);assert.ok(options.signal);return {reservation_id:'fixture-reservation'};},
     generate:options=>{calls.generated++;assert.equal(options.prepareStep({messages:[],stepNumber:0}).toolChoice.toolName,'get_research');assert.equal(options.prepareStep({messages:[],stepNumber:1}).toolChoice.toolName,'get_contract');return {fullStream:(async function*(){
       yield {type:'text-delta',text:'The outcome is guaranteed. The application was approved. '};
@@ -161,6 +161,25 @@ test('an actual Azure follow-up sends prior chat as untrusted context alongside 
   const response=await assistantResponse(new Request(origin+'/api/assistant',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','X-Forwarded-For':'192.0.2.1'},body:JSON.stringify(input)}),f.deps);
   assert.equal(response.status,200);assert.equal(response.headers.get('x-research-model'),'azure-generated');assert.match(await response.text(),/deadline comes from/);
   assert.equal(providerCalls,1);assert.deepEqual(f.calls.quotas,['research','foundry']);
+});
+
+test('short Azure follow-ups reach the provider verbatim while retrieval keeps the earlier scoped question',async()=>{
+  for(const question of ['Why?','Tell me more.']){
+    const f=fixture(),origin='https://front-fixture.region.azurecontainerapps.io';let providerCalls=0;
+    f.deps.env={...env,PREDICTIR_MODE:'live',APP_ORIGIN:origin,MARKET_BACKEND_URL:'https://backend-fixture.internal.test.region.azurecontainerapps.io',AI_GATEWAY_API_KEY:'fixture-ai-gateway-key-'.repeat(3)};
+    f.deps.countryLookup=async()=> 'US';f.deps.fetcher=async(_url,options)=>{f.calls.quotas.push(JSON.parse(options.body).kind);return {allowed:true};};
+    const input=await f.request().json(),earlierQuestion=input.messages[0].content;
+    input.messages.push({role:'assistant',content:'An approval order is required before the named deadline.'},{role:'user',content:question});
+    f.deps.foundryFetcher=async(_url,options)=>{
+      providerCalls++;const body=JSON.parse(options.body),context=JSON.parse(body.messages[1].content);
+      assert.equal(context.question,question);assert.equal(context.prior_conversation.at(-1).content,input.messages[1].content);
+      return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content:'The named deadline limits when the required approval can satisfy the contract rule.'}}]});
+    };
+    const response=await assistantResponse(new Request(origin+'/api/assistant',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','X-Forwarded-For':'192.0.2.1'},body:JSON.stringify(input)}),f.deps);
+    assert.equal(response.status,200);assert.equal(response.headers.get('x-research-model'),'azure-generated',question);
+    assert.equal(f.calls.toolInputs.find(row=>row.name==='search_retained_evidence').input.query,earlierQuestion.slice(0,300).trim());
+    assert.equal(providerCalls,1);assert.deepEqual(f.calls.quotas,['research','foundry']);
+  }
 });
 
 test('an Azure canary cannot submit prior conversation to generation or spend provider allowance',async()=>{
