@@ -64,7 +64,7 @@ test('Azure generated answers retain supplied dated reporting and retained citat
     retained:{ticker,citations:[{ticker,title:'Retained application record',url:retainedURL,publisher:'Reuters fixture',text:'The named filing remains under review.',published_at,retrieved_at,expires_at:new Date(now+60000).toISOString()}]}});
   const response=await f.run(),answer=await response.text();
   assert.equal(response.status,200);assert.equal(response.headers.get('x-research-model'),'azure-generated');
-  assert.equal(f.calls.providerFacts.length,1);assert.ok(f.calls.providerFacts[0].includes(report));assert.ok(f.calls.providerFacts[0].includes(retainedURL));
+  assert.equal(f.calls.providerFacts.length,1);const supplied=citations(f.calls.providerFacts[0]);assert.ok(supplied.has(new URL(report).href));assert.ok(supplied.has(new URL(retainedURL).href));
   assert.ok(citations(answer).has(report));assert.ok(citations(answer).has(retainedURL));assert.ok(citations(answer).has(source));
   assert.match(answer,/Related context.*Dated application report/);assert.match(answer,/Retained source record.*Retained application record/);
   assert.ok(answer.includes(published_at));assert.ok(answer.includes(retrieved_at));assert.match(answer,/does not establish.*independent probability/i);
@@ -89,7 +89,7 @@ test('Azure retained citations exclude unsafe, expired and foreign records and r
   const f=azureCitationFixture({researchChanges:{evidence:[]},retained:{ticker,citations:[...excluded.slice(0,3).map(row),{...row(excluded[3]),expires_at:new Date(now-1).toISOString()},{...row(excluded[4]),ticker:'ANOTHER-CONTRACT'},...valid.map(row)]}});
   const answer=await (await f.run()).text(),trail=answer.split('## Source trail')[1];
   assert.ok(trail);assert.ok(Buffer.byteLength(trail)<=5000);assert.ok(citations(trail).size>0&&citations(trail).size<=4);
-  for(const url of excluded)assert.ok(!answer.includes(url),url);
+  for(const url of excluded)assert.equal(citations(answer).has(new URL(url).href),false,url);
   assert.equal(f.calls.providerFacts.length,1);assert.deepEqual(f.calls.quotas,['research','foundry']);
 });
 
@@ -101,7 +101,7 @@ test('stale reporting and malformed optional source lists cannot become current 
   ]){
     const f=azureCitationFixture(options),response=await f.run(),answer=await response.text();
     assert.equal(response.status,200);assert.equal(response.headers.get('x-research-model'),'azure-generated');
-    assert.ok(!answer.includes(url));assert.match(answer,/No additional dated source citation.*this check/i);
+    assert.equal(citations(answer).has(new URL(url).href),false);assert.match(answer,/No additional dated source citation.*this check/i);
     assert.equal(f.calls.providerFacts.length,1);assert.deepEqual(f.calls.quotas,['research','foundry']);
   }
 });
