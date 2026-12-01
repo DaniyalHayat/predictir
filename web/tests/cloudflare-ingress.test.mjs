@@ -27,7 +27,7 @@ function withEnv(values,run){
 
 test('the Worker requires its private gate and valid public service configuration',()=>{
   assert.equal(cloudflareConfigured(env),true);assert.equal(cloudflareConfigured({}),false);
-  for(const values of [{PREDICTIR_SHARE_ACCESS:'0'},{PREDICTIR_SHARE_TOKEN_HASH:''},{MARKET_EDGE_SECRET:'short'},
+  for(const values of [{PREDICTIR_HOSTING:undefined},{PREDICTIR_HOSTING:'vercel'},{PREDICTIR_SHARE_ACCESS:'0'},{PREDICTIR_SHARE_TOKEN_HASH:''},{MARKET_EDGE_SECRET:'short'},
     {APP_ORIGIN:'https://cloudflare.example/path'},{APP_ORIGIN:'http://cloudflare.example'},
     {MARKET_BACKEND_URL:'http://backend.example'},{MARKET_BACKEND_URL:'https://user:secret@backend.example'}])
     assert.equal(cloudflareConfigured({...env,...values}),false);

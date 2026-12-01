@@ -7,7 +7,7 @@ const validCountry=value=>isCountryAllowed(value)&&value!=='XX';
 export function cloudflareConfigured(env){
   try{
     const origin=new URL(env.APP_ORIGIN),backend=new URL(env.MARKET_BACKEND_URL);
-    return env.PREDICTIR_SHARE_ACCESS==='1'&&/^[a-f0-9]{64}$/.test(env.PREDICTIR_SHARE_TOKEN_HASH||'')&&
+    return env.PREDICTIR_HOSTING==='cloudflare'&&env.PREDICTIR_SHARE_ACCESS==='1'&&/^[a-f0-9]{64}$/.test(env.PREDICTIR_SHARE_TOKEN_HASH||'')&&
       typeof env.MARKET_EDGE_SECRET==='string'&&env.MARKET_EDGE_SECRET.length>=32&&
       origin.protocol==='https:'&&origin.origin===env.APP_ORIGIN&&!origin.username&&!origin.password&&
       backend.protocol==='https:'&&!backend.username&&!backend.password;

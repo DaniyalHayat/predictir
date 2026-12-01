@@ -60,7 +60,7 @@ function researchFixtures(){
   return {get_contract:contract,get_research:research,search_retained_evidence:{ticker:fixtureTicker,items:[]}};
 }
 
-export async function createCloudflareRuntimeHarness({prepare=true,scriptPath,configured=true,backendHandler}={}){
+export async function createCloudflareRuntimeHarness({prepare=true,scriptPath,configured=true,backendHandler,bindingOverrides={}}={}){
   if(!prepare&&!scriptPath)throw new Error('A compiled local Worker entry point is required when preparation is disabled.');
   const compiled=scriptPath||await prepareCloudflareRuntimeBundle();
   const [{unstable_getMiniflareWorkerOptions},{Miniflare,convertV4MiniflareOptions,Log,LogLevel}]=await Promise.all([import('wrangler'),import('miniflare')]);
@@ -68,10 +68,11 @@ export async function createCloudflareRuntimeHarness({prepare=true,scriptPath,co
   if(options.externalWorkers.length)throw new Error('The local smoke check does not allow external Worker bindings.');
   const workerOptions={...options.workerOptions};delete workerOptions.modulesRules;
   const shareToken='s'.repeat(43),canaryToken='c'.repeat(43),ownerCode='o'.repeat(43),edgeSecret='synthetic-worker-edge-'.repeat(4),serviceSecret='synthetic-worker-assistant-'.repeat(4);
-  const bindings=configured?{PREDICTIR_HOSTING:'cloudflare',NODE_ENV:'production',APP_ORIGIN:origin,MARKET_BACKEND_URL:backend,
+  const bindings={...options.workerOptions.bindings,...(configured?{PREDICTIR_HOSTING:'cloudflare',NODE_ENV:'production',APP_ORIGIN:origin,MARKET_BACKEND_URL:backend,
     PREDICTIR_SHARE_ACCESS:'1',PREDICTIR_SHARE_TOKEN_HASH:digest(shareToken),PREDICTIR_CANARY_TOKEN_HASH:digest(canaryToken),
     PREDICTIR_ACCESS_REQUESTS:'1',PREDICTIR_ACCESS_OWNER_HASH:digest(ownerCode),
-    MARKET_EDGE_SECRET:edgeSecret,ASSISTANT_SERVICE_SECRET:serviceSecret}:{};
+    MARKET_EDGE_SECRET:edgeSecret,ASSISTANT_SERVICE_SECRET:serviceSecret}:{})};
+  for(const [name,value]of Object.entries(bindingOverrides))if(value===null)delete bindings[name];else bindings[name]=value;
   const requests=[],networkAttempts=[],fixtures=researchFixtures();
   const outboundService=async request=>{
     const url=new URL(request.url);networkAttempts.push({backend:url.origin===backend,edgeAuthorized:request.headers.get('x-market-edge-secret')===edgeSecret,
@@ -106,7 +107,7 @@ export async function createCloudflareRuntimeHarness({prepare=true,scriptPath,co
     throw new Error('Unexpected local backend fixture route: '+url.pathname);
   };
   const runtime=new Miniflare(convertV4MiniflareOptions({...workerOptions,modules:true,scriptPath:compiled,
-    bindings:{...options.workerOptions.bindings,...bindings},outboundService,cf:false,log:new Log(LogLevel.ERROR)}));
+    bindings,outboundService,cf:false,log:new Log(LogLevel.ERROR)}));
   try{await runtime.ready;}catch(error){await runtime.dispose();throw error;}
   return {origin,fixtureTicker,shareToken,canaryToken,ownerCode,bindings,requests,networkAttempts,runtime,compiled,
     dispatchFetch:(input,init={})=>{
@@ -134,6 +135,15 @@ export async function checkCloudflareRuntime({scriptPath}={}){
     assert.equal(missing.requests.length,0);report.missingConfigurationClosed=true;report.missingConfigurationClosesOuterAssets=true;
   }
   finally{await missing.dispose();}
+  for(const marker of [null,'vercel']){
+    const wrongMode=await createCloudflareRuntimeHarness({prepare:false,scriptPath,bindingOverrides:{PREDICTIR_HOSTING:marker}});
+    try{
+      const response=await wrongMode.dispatchFetch(origin+'/');assert.equal(response.status,503);await response.body?.cancel();
+      const asset=await outerAssetRequest(wrongMode,privateAssetPaths[2]);assert.equal(asset.status,503);await asset.body?.cancel();
+      assert.equal(wrongMode.requests.length,0);assert.equal(wrongMode.networkAttempts.length,0);
+    }finally{await wrongMode.dispose();}
+  }
+  report.hostingMarkerRequired=true;
   const h=await createCloudflareRuntimeHarness({prepare:false,scriptPath});
   try{
     const anonymous=await h.dispatchFetch(origin+'/');assert.equal(anonymous.status,307);assert.equal(new URL(anonymous.headers.get('location'),origin).pathname,'/access');
