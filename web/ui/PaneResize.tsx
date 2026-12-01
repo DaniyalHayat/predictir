@@ -7,6 +7,7 @@ const storageKey = (id: string, preference: string) => `predictir:pane:${id}:${p
 export default function PaneResize({paneId, label, axis = 'horizontal', minimum, maximum, reserve, preference = 'default'}: Props) {
   const [size, setSize] = useState(minimum);
   const [limit, setLimit] = useState(maximum);
+  const [floor, setFloor] = useState(minimum);
   const pane = useRef<HTMLElement | null>(null);
   const original = useRef(minimum);
   const current = useRef(minimum);
@@ -37,15 +38,23 @@ export default function PaneResize({paneId, label, axis = 'horizontal', minimum,
     const update = () => {
       const available = horizontal ? container.clientWidth : container.clientHeight;
       if (!available) return;
-      const max = Math.max(minimum, Math.min(maximum, available - reserve));
-      bounds.current = {min: minimum, max};
+      const style = getComputedStyle(target);
+      const cssMaximum = horizontal ? style.maxWidth : style.maxHeight;
+      const cssMinimum = horizontal ? style.minWidth : style.minHeight;
+      const renderedMaximum = cssMaximum.endsWith('px') ? Number.parseFloat(cssMaximum) : Infinity;
+      const renderedMinimum = cssMinimum.endsWith('px') ? Number.parseFloat(cssMinimum) : 1;
+      const max = Math.max(renderedMinimum, Math.floor(Math.min(maximum, available - reserve, renderedMaximum)));
+      const min = Math.min(minimum, max);
+      bounds.current = {min, max};
       setLimit(max);
+      setFloor(min);
       apply(current.current);
     };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(container);
-    return () => { observer.disconnect(); target.style.removeProperty('--pane-size'); pane.current = null; drag.current = null; };
+    window.addEventListener('resize', update);
+    return () => { observer.disconnect(); window.removeEventListener('resize', update); target.style.removeProperty('--pane-size'); pane.current = null; drag.current = null; };
   }, [paneId, horizontal, minimum, maximum, reserve, key]);
 
   function start(event: PointerEvent<HTMLDivElement>) {
@@ -83,7 +92,7 @@ export default function PaneResize({paneId, label, axis = 'horizontal', minimum,
   }
   return <div className={`pane-resize pane-resize-${axis}`} role="separator" tabIndex={0}
     aria-label={label} aria-controls={paneId} aria-orientation={horizontal ? 'vertical' : 'horizontal'}
-    aria-valuemin={minimum} aria-valuemax={limit} aria-valuenow={size} aria-valuetext={`${size} pixels`}
+    aria-valuemin={floor} aria-valuemax={limit} aria-valuenow={size} aria-valuetext={`${size} pixels`}
     title={`Drag to resize ${label.toLowerCase()}. Arrow keys adjust; double-click resets.`}
     onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}
     onDoubleClick={reset} onKeyDown={keyboard}><span aria-hidden="true"/></div>;

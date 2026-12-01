@@ -9,7 +9,7 @@ const base = new URL(process.env.PREDICTIR_LAYOUT_ORIGIN || 'http://127.0.0.1:30
 assert(['localhost', '127.0.0.1', '[::1]'].includes(base.hostname), 'Fixture checks require a local app');
 const browser = await playwright.chromium.launch({channel: process.env.PREDICTIR_CANARY_BROWSER || undefined});
 const ticker = 'KXFIXTURE-RESIZE-YES';
-const title = 'Synthetic layout stress contract: ' + 'a long settlement condition and supporting qualifier, '.repeat(16);
+let title = 'Synthetic layout stress contract: ' + 'a long settlement condition and supporting qualifier, '.repeat(16);
 const errors = [];
 try {
   const context = await browser.newContext({viewport: {width: 1366, height: 768}});
@@ -48,6 +48,9 @@ try {
   const buy = await page.getByRole('button', {name: 'Record paper buy', exact: true}).boundingBox();
   const content = await panel.boundingBox();
   assert(buy.y >= content.y && buy.y + buy.height <= content.y + content.height, 'The manual paper buy must be visible without hunting below the form');
+  const controls = await page.evaluate(() => ({side: document.querySelector('.paper-entry-form .segmented').getBoundingClientRect(),
+    quantity: document.querySelector('.paper-entry-form input[name="quantity"]').getBoundingClientRect()}));
+  assert(controls.side.right <= controls.quantity.left, 'Side controls must not overlap the quantity input');
   if (process.env.PREDICTIR_LAYOUT_SCREENSHOT) await page.screenshot({path: process.env.PREDICTIR_LAYOUT_SCREENSHOT});
   const splitter = page.getByRole('separator', {name: 'Market list width'});
   const initial = Number(await splitter.getAttribute('aria-valuenow'));
@@ -85,6 +88,25 @@ try {
     assert(state.tabs.top >= 0 && state.tabs.bottom <= viewport.height, `Tabs stay reachable at ${viewport.width}`);
     assert(state.body.height >= 75, `Content stays usable at ${viewport.width}`);
   }
+  await summary.focus();
+  await page.keyboard.press('End');
+  let rendered = await page.locator('#contract-summary').evaluate(node => node.getBoundingClientRect().height);
+  assert(Math.abs(Number(await summary.getAttribute('aria-valuenow')) - rendered) <= 1, 'Reported summary size must match its mobile CSS limit');
+  const mobileMaximum = Number(await summary.getAttribute('aria-valuemax'));
+  await page.setViewportSize({width: 683, height: 500});
+  await page.waitForFunction(previous => Number(document.querySelector('[aria-label="Contract summary height"]').getAttribute('aria-valuemax')) > previous, mobileMaximum);
+  await summary.press('End');
+  rendered = await page.locator('#contract-summary').evaluate(node => node.getBoundingClientRect().height);
+  assert(Math.abs(Number(await summary.getAttribute('aria-valuenow')) - rendered) <= 1, 'Resize bounds must update when only viewport height changes');
+  await page.setViewportSize({width: 1024, height: 768});
+  await splitter.press('End');
+  title = 'Will the final recorded decision include every stated condition and qualifier before the scheduled publication deadline?';
+  assert(title.length < 130);
+  await page.reload();
+  await page.getByTestId('selected-title').waitFor();
+  assert(await page.getByTestId('selected-title').evaluate(node => node.scrollHeight > node.clientHeight + 1), 'The short-title case must actually be clamped');
+  await page.getByText('Read full contract title', {exact: true}).click();
+  assert.equal(await page.locator('.full-contract-title p').textContent(), title, 'A clamped title below 130 characters must remain fully readable');
   assert.deepEqual(errors, [], 'Browser must have no runtime errors');
-  console.log(JSON.stringify({status: 'passed', checks: ['long titles', 'paper navigation', 'pointer resize', 'keyboard bounds', 'saved dimensions', 'summary resize', 'execution view', 'desktop and zoom layouts'], geometry}));
+  console.log(JSON.stringify({status: 'passed', checks: ['full titles at every length', 'visible nonoverlapping paper controls', 'pointer resize', 'keyboard bounds', 'saved dimensions', 'responsive summary limits', 'execution view', 'desktop and zoom layouts'], geometry}));
 } finally { await browser.close(); }

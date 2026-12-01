@@ -50,7 +50,7 @@
 .paper-panel > .section-title { margin-block-end: 8px; }
 .paper-panel > .muted { margin-block: 4px 12px; }
 @container paper-entry (inline-size > 620px) {
-  .paper-entry-form { display: grid; grid-template-columns: 140px minmax(0, 1fr) auto; align-items: end; gap: 8px 12px; }
+  .paper-entry-form { display: grid; grid-template-columns: max-content minmax(0, 1fr) auto; align-items: end; gap: 8px 12px; }
   .paper-entry-form .segmented { grid-column: 1; grid-row: 1; margin: 0; }
   .paper-entry-form .field-grid { grid-column: 2; grid-row: 1; margin: 0; }
   .paper-entry-form .toolbar { grid-column: 3; grid-row: 1; margin: 0; }
