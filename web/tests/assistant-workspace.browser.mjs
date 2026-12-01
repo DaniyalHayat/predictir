@@ -118,7 +118,8 @@ try{
     const payload=payloads.at(-1);
     assert.equal(payload.ticker,ticker);
     assert.equal(payload.panel,panel);
-    assert.equal(payload.detail,detail);
+    assert.equal(payload.detail,panel==='analysis'?'full':detail);
+    assert.equal(payload.answer,panel==='analysis'?'generated':undefined);
     assert.equal(payload.model,model);
     const modelLabel=await assistant.locator('.assistant-eyebrow').textContent();
     assert.match(modelLabel,new RegExp(model==='challenger'?'Challenger':'Baseline model'));
@@ -146,8 +147,10 @@ try{
   const typed='Walk me through the current settlement conditions.';
   await assistant.getByRole('textbox',{name:'Question about this contract'}).fill(typed);
   await assistant.getByRole('button',{name:'Send question'}).click();
-  await assistant.getByText('Fixture answer for KXTEST-ALPHA (undefined).',{exact:true}).waitFor();
-  assert.deepEqual(Object.keys(payloads.at(-1)).sort(),['messages','model','ticker']);
+  await assistant.getByText('Fixture answer for KXTEST-ALPHA (analysis).',{exact:true}).nth(1).waitFor();
+  assert.deepEqual(Object.keys(payloads.at(-1)).sort(),['answer','detail','messages','model','panel','ticker']);
+  assert.equal(payloads.at(-1).answer,'generated');
+  assert.equal(payloads.at(-1).panel,'analysis');
   assert.equal(payloads.at(-1).ticker,'KXTEST-ALPHA');
   assert.equal(payloads.at(-1).messages.at(-1).content,typed);
   await assistant.getByRole('button',{name:'Test the idea',exact:true}).click();

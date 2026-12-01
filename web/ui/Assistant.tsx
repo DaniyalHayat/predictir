@@ -199,7 +199,7 @@ export default function Assistant({market,book,fees,research,history,onClose,mod
         <div className="assistant-transcript">
           {messages.map((message,i)=>message.role==='user'?
             i===0&&automatic?null:<p className="assistant-question" key={i}><small>Your question</small>{message.content}</p>:
-            message.content?<div key={i}>{answerModes[i]&&<p className="assistant-eyebrow">{answerModes[i]}</p>}<Answer text={message.content} deep={deep} contractTitle={contractTitle(market)}/></div>:null)}
+            message.content?<div key={i}>{answerModes[i]&&<p className="assistant-provenance">{answerModes[i]}</p>}<Answer text={message.content} deep={deep} contractTitle={contractTitle(market)}/></div>:null)}
         </div>
         {error&&<div className="notice error assistant-retry" role="alert"><p>{error}</p><button type="button" className="text-button" onClick={()=>send('',true)}>Retry question</button></div>}
         {!busy&&!error&&(!automatic||latest?.content)&&<div className="assistant-next">

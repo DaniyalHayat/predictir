@@ -9,6 +9,7 @@ const ticker='KXAPPLICATION-FIXTURE',source='https://www.sec.gov/fixture-decisio
 const env={MARKET_BACKEND_URL:'https://backend.example',ASSISTANT_SERVICE_SECRET:'fixture-assistant-secret-'.repeat(3)};
 const packet=value=>({content:[{type:'text',text:JSON.stringify(value)}]});
 const toolSchema={type:'object',properties:{ticker:{type:'string'}},required:['ticker']};
+const citations=answer=>new Set([...answer.matchAll(/\]\((https:\/\/[^\s)]+)\)/g)].map(([,url])=>new URL(url).href));
 
 function fixture(){
   const as_of=new Date().toISOString(),calls={generated:0,reads:[],quotas:[]};
@@ -39,7 +40,7 @@ test('a normal explicit AI analysis reserves its allowance and retains useful gr
   assert.equal(response.status,200);assert.equal(response.headers.get('x-research-model'),'google/gemini-2.5-flash-lite');
   assert.equal(f.calls.generated,1);assert.deepEqual(f.calls.quotas,['/internal/assistant/reserve','/internal/assistant/settle']);
   assert.deepEqual(f.calls.reads,['get_research','get_contract']);
-  assert.match(answer,/application remains under review/);assert.ok(answer.includes(source));assert.match(answer,/December 31, 2026/);
+  assert.match(answer,/application remains under review/);assert.ok(citations(answer).has(source));assert.match(answer,/December 31, 2026/);
   assert.match(answer,/42\.0¢/);assert.match(answer,/independent probability forecast is unavailable/);
   assert.doesNotMatch(answer,/75%|buy 20 contracts|outcome is guaranteed|application was approved/);
 });
@@ -52,6 +53,19 @@ test('a dedicated canary cannot turn the same generated-answer intent into a pai
   const response=await assistantResponse(f.request({Cookie:cookie}),f.deps),answer=await response.text();
   assert.equal(response.status,200);assert.equal(response.headers.get('x-research-model'),'deterministic-contract-brief');
   assert.match(answer,/YES requires approval/);assert.equal(f.calls.generated,0);
+});
+
+test('typed generated follow-ups retain a supporting tool step for the requested evidence or history',async()=>{
+  const f=fixture(),input=await f.request().json();
+  input.messages.push({role:'assistant',content:'The named approval order is required.'},{role:'user',content:'Read the observed price history and explain its gaps.'});
+  f.deps.generate=options=>{
+    assert.equal(options.prepareStep({messages:[],stepNumber:0}).toolChoice.toolName,'get_research');
+    assert.equal(options.prepareStep({messages:[],stepNumber:1}),undefined);
+    assert.deepEqual(options.prepareStep({messages:[],stepNumber:2}),{toolChoice:'none'});
+    return {fullStream:(async function*(){await options.tools.get_research.execute({ticker});yield {type:'text-delta',text:'The observed record has a missing interval.'};yield {type:'finish',totalUsage:{inputTokens:10,outputTokens:10}};})()};
+  };
+  const response=await assistantResponse(new Request('https://predictir.dev/api/assistant',{method:'POST',headers:{Origin:'https://predictir.dev','Content-Type':'application/json'},body:JSON.stringify(input)}),f.deps);
+  assert.equal(response.status,200);assert.match(await response.text(),/missing interval/);
 });
 
 test('explicit generated analysis cannot bypass a rejected paid reservation',async()=>{
@@ -76,7 +90,7 @@ test('configured Azure uses its existing reserved chat deployment for grounded e
   const response=await assistantResponse(new Request(origin+'/api/assistant',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','X-Forwarded-For':'192.0.2.1'},body:await f.request().text()}),f.deps),answer=await response.text();
   assert.equal(response.status,200,answer);assert.equal(response.headers.get('x-research-model'),'azure-generated');
   assert.equal(providerCalls,2);assert.deepEqual(f.calls.quotas,['research','foundry']);assert.match(answer,/docket remains under review/);
-  assert.match(answer,/42\.0¢/);assert.ok(answer.includes(source));assert.doesNotMatch(answer,/Buy 20|75%/);
+  assert.match(answer,/42\.0¢/);assert.ok(citations(answer).has(source));assert.doesNotMatch(answer,/Buy 20|75%/);
 });
 
 test('Azure gateway prose is explicit and metered while unconfigured users and dedicated canaries retain truthful source explanations',async()=>{
