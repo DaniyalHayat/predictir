@@ -6,6 +6,7 @@ import {buildSync} from 'esbuild';
 import {randomUUID} from 'node:crypto';
 import '../public/dashboard/paper.js';
 import {PAPER_STORAGE,initializePaperAccount,updateStoredLedger} from '../ui/paper-state.mjs';
+import {openPaperPosition} from '../tools/recruiter-check.mjs';
 
 const engine=globalThis.PredictirPaper;
 const {outputFiles}=buildSync({entryPoints:[fileURLToPath(new URL('../ui/Paper.jsx',import.meta.url))],bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',
@@ -57,6 +58,19 @@ function panel({memory=new Map(),initialBook=book,selectedMarket=market,readBook
     form:()=>find(node=>node.type==='form'),button:label=>find(node=>node.type==='button'&&text(node)===label),
   };
 }
+
+test('hosted canary opens the actual paper panel by its tab and waits for its current heading',async()=>{
+  const app=panel();await app.flush();let opened=false;
+  await openPaperPosition({getByRole(role,options){
+    assert.equal(options.exact,true);
+    if(role==='tab')return {click:async()=>{assert.equal(options.name,'Paper position');opened=true;}};
+    assert.equal(role,'heading');
+    return {waitFor:async({timeout})=>{
+      assert.equal(opened,true);assert.ok(timeout>0);
+      assert.ok(app.find(node=>/^h[1-6]$/.test(node.type)&&app.text(node)===options.name),`No actual Paper heading matched ${options.name}`);
+    }};
+  }});
+});
 
 test('manual controls come first and record, reload and close a real paper fill without any model forecast',async()=>{
   const app=panel();await app.flush();
