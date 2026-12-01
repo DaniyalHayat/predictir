@@ -5,6 +5,7 @@ import {resolve,join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {assistantContext} from '../lib/workspace/assistant-context.mjs';
+import {verifyScriptNonces} from './verify-script-nonces.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url)),origin='https://cloudflare.example',backend='https://backend.example';
 const digest=value=>createHash('sha256').update(value).digest('hex');
@@ -159,14 +160,12 @@ export async function checkCloudflareRuntime({scriptPath}={}){
     report.authorizedOuterAssetsMatchExactFiles=true;
     const workspace=await h.dispatchFetch(origin+'/',{headers:{Cookie:shareCookie}}),html=await workspace.text();assert.equal(workspace.status,200);
     assert.match(html,/Predictir/);const policy=workspace.headers.get('content-security-policy')||'',nonce=/nonce-([^']+)/.exec(policy)?.[1];assert.ok(nonce);
-    const scripts=[...html.matchAll(/<script\b[^>]*>/g)].map(match=>match[0]);assert.ok(scripts.length);
-    assert.ok(scripts.every(tag=>tag.includes('nonce="'+nonce+'"')),'Each workspace script must carry the response CSP nonce.');
+    const scripts=verifyScriptNonces(html,nonce);
     assert.match(workspace.headers.get('cache-control')||'',/no-store/);
     const freshWorkspace=await h.dispatchFetch(origin+'/',{headers:{Cookie:shareCookie}}),freshHTML=await freshWorkspace.text();assert.equal(freshWorkspace.status,200);
     const freshNonce=/nonce-([^']+)/.exec(freshWorkspace.headers.get('content-security-policy')||'')?.[1];assert.ok(freshNonce);assert.notEqual(freshNonce,nonce);
-    const freshScripts=[...freshHTML.matchAll(/<script\b[^>]*>/g)].map(match=>match[0]);assert.ok(freshScripts.length);
-    assert.ok(freshScripts.every(tag=>tag.includes('nonce="'+freshNonce+'"')),'The next workspace response must render scripts with its new CSP nonce.');
-    const asset=/src="([^\"]*\/_next\/static\/[^\"]+\.js[^\"]*)"/.exec(html)?.[1];assert.ok(asset);
+    verifyScriptNonces(freshHTML,freshNonce);
+    const asset=scripts.map(script=>script.src).find(src=>src?.includes('/_next/static/')&&new URL(src,origin).pathname.endsWith('.js'));assert.ok(asset);
     const assetResponse=await h.dispatchFetch(new URL(asset,origin),{headers:{Cookie:shareCookie}});assert.equal(assetResponse.status,200);assert.ok((await assetResponse.text()).length>100);
     report.workspaceHTMLAndStaticAsset=true;report.workspaceNonceMatchesScripts=true;report.workspaceNonceChangesBetweenRequests=true;
     const catalog=await h.dispatchFetch(origin+'/api/workspace/catalog',{headers:{Cookie:shareCookie}});assert.equal(catalog.status,200);assert.equal((await catalog.json()).fixture,true);
