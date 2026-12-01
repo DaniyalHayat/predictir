@@ -37,7 +37,7 @@ jobs:
         env:
           ONNXRUNTIME_NODE_INSTALL: skip
       - name: Check Worker admission and request boundaries
-        run: node --test tests/cloudflare-fetch.test.mjs tests/cloudflare-ingress.test.mjs tests/cloudflare-origin.test.mjs tests/access-admission.test.mjs
+        run: node --test tests/cloudflare-csp.test.mjs tests/cloudflare-fetch.test.mjs tests/cloudflare-ingress.test.mjs tests/cloudflare-origin.test.mjs tests/access-admission.test.mjs
       - name: Check types
         run: npm run typecheck
       - name: Build the real frontend Worker
