@@ -12,6 +12,7 @@ export const CANARY_COOKIE_SECONDS=900;
 export const PRIVATE_HEADERS=Object.freeze({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow, noarchive, nosnippet, noimageindex','X-Content-Type-Options':'nosniff'});
 const admitFailedRedemption=globalThis[Symbol.for('predictir.share.failed-admission.v2')] ||= createAdmission(300,10);
 export const shareAccessEnabled=(env=process.env)=>env.PREDICTIR_SHARE_ACCESS==='1';
+export const publicPreviewEnabled=(env=process.env)=>env.PREDICTIR_PUBLIC_PREVIEW==='1';
 function settings(env,kind='share'){
   const hash=env.PREDICTIR_SHARE_TOKEN_HASH,key=env.MARKET_EDGE_SECRET;
   if(typeof hash!=='string'||!/^[a-f0-9]{64}$/.test(hash)||typeof key!=='string'||key.length<32)return null;

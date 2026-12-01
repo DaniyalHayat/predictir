@@ -54,13 +54,14 @@ jobs:
           else
             "$RUNNER_TEMP/predictir-browser/node_modules/.bin/playwright" install --only-shell chromium
           fi
-      - name: Check the canonical public gate and configured private journey
+      - name: Check the canonical public entry and configured canary journey
         id: canonical_check
         if: matrix.host == 'canonical'
         env:
           PREDICTIR_CANARY_PUBLIC_URL: ${{ vars.PREDICTIR_CANARY_PUBLIC_URL }}
           PREDICTIR_CANARY_URL: ${{ secrets.PREDICTIR_CANARY_URL }}
           PREDICTIR_CANARY_REQUEST_FORM: '1'
+          PREDICTIR_CANARY_OPEN_PREVIEW: '1'
           PREDICTIR_PLAYWRIGHT_DIR: ${{ runner.temp }}/predictir-browser
           PREDICTIR_CANARY_RESULTS_FILE: ${{ runner.temp }}/predictir-canary-result.json
         run: node web/tools/recruiter-check.mjs

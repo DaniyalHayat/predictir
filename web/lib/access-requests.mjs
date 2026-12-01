@@ -1,5 +1,5 @@
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
-import {accessOriginAllowed,issueApprovedShareCookie,PRIVATE_HEADERS,shareAccessEnabled,shareAccessKind} from './private-access.mjs';
+import {accessOriginAllowed,issueApprovedShareCookie,PRIVATE_HEADERS,shareAccessEnabled,shareAccessKind,publicPreviewEnabled} from './private-access.mjs';
 import {browserSessionExpiry,BROWSER_IDLE_SECONDS,BROWSER_MAX_SECONDS,BROWSER_REFRESH_SECONDS,validBrowserSession} from './browser-session.mjs';
 import {readProxyBody} from './workspace/proxy.mjs';
 import {accessIngress} from './workspace/access-ingress.mjs';
@@ -22,7 +22,7 @@ const cookie=(name,value,seconds)=>name+'='+value+'; Path=/; Secure; HttpOnly; S
 const admitOwnerSignIn=globalThis[Symbol.for('predictir.access.owner.admission.v2')] ||= createAdmission(300,10);
 
 export function accessRequestsEnabled(env=process.env){
-  return shareAccessEnabled(env)&&env.PREDICTIR_ACCESS_REQUESTS==='1'&&
+  return !publicPreviewEnabled(env)&&shareAccessEnabled(env)&&env.PREDICTIR_ACCESS_REQUESTS==='1'&&
     hashPattern.test(env.PREDICTIR_SHARE_TOKEN_HASH||'')&&hashPattern.test(env.PREDICTIR_ACCESS_OWNER_HASH||'')&&
     (env.MARKET_EDGE_SECRET?.length||0)>=32&&Boolean(backendURL(env));
 }

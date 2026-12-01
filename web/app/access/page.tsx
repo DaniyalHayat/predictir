@@ -4,10 +4,13 @@ import {accessRequestsEnabled,hasAccessOwnerSession} from '../../lib/access-requ
 import {googleAccessEnabled} from '../../lib/google-access.mjs';
 import {accessChallengeConfig} from '../../lib/workspace/access-challenge.mjs';
 import {headers} from 'next/headers';
+import {redirect} from 'next/navigation';
+import {publicPreviewEnabled} from '../../lib/private-access.mjs';
 import './preview.css';
 export const dynamic='force-dynamic';
 export const metadata={title:'Predictir | Private preview',robots:{index:false,follow:false}};
 export default async function AccessPage({searchParams}:{searchParams:Promise<Record<string,string|string[]|undefined>>}){
+  if(publicPreviewEnabled())redirect('/');
   const challenge=accessChallengeConfig();
   const googleEnabled=googleAccessEnabled(),signIn=(await searchParams)['sign-in'];
   const signInNotice=!googleEnabled?'':signIn==='region'?'Google sign-in is available in the United States.':

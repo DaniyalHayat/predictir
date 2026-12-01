@@ -15,7 +15,7 @@ const ASSISTANT_TRANSPORTS = new Set(['MCP Streamable HTTP', 'MCP In-Process']);
 const DEGRADED_ANSWER = /research did not load|did not return usable depth or outcome data|assistant (?:is temporarily unavailable|returned no explanation)|research connection was interrupted|could not reach its research service/i;
 const NONEXECUTABLE_QUOTE = new Set(['contract closed', 'no executable YES ask', 'no executable NO ask', 'quote crossed']);
 const MEASURES = {
-  entry_ms: 'Navigation to private gate',
+  entry_ms: 'Navigation to public entry',
   workspace_entry_ms: 'Private link or session to workspace',
   catalog_ms: 'Navigation to first catalog rows',
   contract_ms: 'Select contract to matching detail',
@@ -120,7 +120,7 @@ function configuration() {
       : publicUrl.origin === 'https://predictir.dev';
     if (!matched) throw new CheckFailure('configured host does not match the monitored deployment');
   }
-  return { publicUrl, privateUrl, pairs, host, demo: process.env.PREDICTIR_DEMO_DIR, requestForm: process.env.PREDICTIR_CANARY_REQUEST_FORM === '1',
+  return { publicUrl, privateUrl, pairs, host, demo: process.env.PREDICTIR_DEMO_DIR, openPreview: process.env.PREDICTIR_CANARY_OPEN_PREVIEW === '1', requestForm: process.env.PREDICTIR_CANARY_REQUEST_FORM === '1',
     requireDedicatedCanary, scenarios };
 }
 
@@ -249,30 +249,33 @@ export function verifyAnswer(text, { ticker, title }) {
   if (!pricedEvidence && !ruleEvidence) throw new CheckFailure('Ask Why answer lacked priced evidence or a settlement condition');
 }
 
-async function verifyPublicGate(browser, { publicUrl, requestForm }) {
+async function verifyPublicGate(browser, { publicUrl, requestForm, openPreview }) {
   const context = await browser.newContext({ viewport: VIEWPORT });
   try {
     const page = await context.newPage();
-    return await check('public entry and private API gate', async () => {
+    return await check('public entry and API access', async () => {
       const started = performance.now();
       const navigation = await page.goto(publicUrl.href, { waitUntil: 'domcontentloaded' });
-      await page.getByRole('heading', { name: 'Predictir', exact: true }).waitFor({ timeout: TIMEOUT });
-      assert.equal(page.url(), new URL('/access', publicUrl).href);
+      if (openPreview) await page.getByRole('navigation', { name: 'Workspace views', exact: true }).waitFor({ timeout: TIMEOUT });
+      else await page.getByRole('heading', { name: 'Predictir', exact: true }).waitFor({ timeout: TIMEOUT });
+      assert.equal(page.url(), openPreview ? publicUrl.href : new URL('/access', publicUrl).href);
       assert.ok(navigation?.ok());
       assert.match(navigation.headers()['x-robots-tag'] || '', /\bnoindex\b/i);
       const entryMs = elapsed(started);
-      if (requestForm) {
+      if (requestForm && !openPreview) {
         await check('visible Request access control', () => page.getByRole('button', { name: 'Request access', exact: true }).waitFor({ timeout: TIMEOUT }));
       }
       const response = await context.request.get(new URL('/api/workspace/markets?category=sports', publicUrl).href, {
         maxRedirects: 0,
         timeout: TIMEOUT
       });
-      assert.equal(response.status(), 401);
+      assert.equal(response.status(), openPreview ? 200 : 401);
       assert.match(response.headers()['content-type'] || '', /application\/json/i);
       await check('public privacy notice and script policy', async () => {
-        const link = page.getByRole('link', { name: 'Privacy', exact: true });
-        assert.equal(await link.getAttribute('href'), '/privacy');
+        if (!openPreview) {
+          const link = page.getByRole('link', { name: 'Privacy', exact: true });
+          assert.equal(await link.getAttribute('href'), '/privacy');
+        }
         const privacyURL = new URL('/privacy', publicUrl).href;
         const privacy = await page.goto(privacyURL, { waitUntil: 'domcontentloaded', timeout: TIMEOUT });
         assert.equal(privacy?.status(), 200);
@@ -292,8 +295,16 @@ async function verifyPublicGate(browser, { publicUrl, requestForm }) {
   }
 }
 
-async function openPrivatePage(page, { publicUrl, privateUrl, requireDedicatedCanary }, isCold) {
-  const target = isCold ? privateUrl : publicUrl;
+async function openPrivatePage(page, { publicUrl, privateUrl, requireDedicatedCanary, openPreview }, isCold) {
+  if (isCold && openPreview && requireDedicatedCanary) {
+    const redemption = await page.context().request.post(new URL('/api/access/redeem', publicUrl).href, {
+      headers: { Origin: publicUrl.origin, 'Sec-Fetch-Site': 'same-origin' },
+      data: { token: privateUrl.hash.slice(1) },
+      timeout: TIMEOUT
+    });
+    assert.equal(redemption.status(), 204);
+  }
+  const target = isCold && !openPreview ? privateUrl : publicUrl;
   await page.goto(target.href, { waitUntil: 'domcontentloaded', timeout: TIMEOUT });
   await page.waitForURL(publicUrl.href, { waitUntil: 'domcontentloaded', timeout: TIMEOUT });
   const cookies = await page.context().cookies(publicUrl.href);
