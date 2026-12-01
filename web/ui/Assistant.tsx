@@ -9,6 +9,7 @@ import {usePanelFocus} from './Modal';
 import {assistantPayload} from '../lib/workspace/assistant-context.mjs';
 import {retryAfterMilliseconds} from '../lib/transport.mjs';
 import {Answer} from './AssistantAnswer';
+import {observedYesAsk} from './book-quote.mjs';
 import type {Book,Evidence,Launch,Message,Model,Snapshot} from './assistant-types';
 import './assistant-workbench.css';
 
@@ -161,6 +162,7 @@ export default function Assistant({market,book,fees,research,history,onClose,mod
 
   const suggested=launch?.panel?prompts[launch.panel]:['What decides this market?','What does the current quote leave out?'];
   const quote=book?.ticker===market.ticker?book:null;
+  const observedAsk=observedYesAsk(quote,market.ticker);
   const forecast=research?.ticker===market.ticker&&!research.error?research.forecast:null;
   const probability=forecast?.probability;
   const payout=forecast?.outcomes?forecast.expected_settlement_value:null;
@@ -190,7 +192,7 @@ export default function Assistant({market,book,fees,research,history,onClose,mod
         <div className="assistant-brief">
           <div><span>Research screen</span><strong>{research?.error?'Refresh needed':research?.opinion?.side?screens[research.opinion.side]:'Awaiting research'}</strong></div>
           <div><span>{Number.isFinite(payout)?'Model payout / contract':Number.isFinite(probability)?'Model P(YES)':'Observed YES ask'}</span>
-            <strong>{Number.isFinite(payout)?cents(payout):Number.isFinite(probability)?percent(probability):cents(quote?.metrics?.book_ask)}</strong>
+            <strong>{Number.isFinite(payout)?cents(payout):Number.isFinite(probability)?percent(probability):cents(observedAsk)}</strong>
             {!Number.isFinite(payout)&&!Number.isFinite(probability)&&quote?.as_of&&<small>{dateLabel(quote.as_of)}</small>}
           </div>
         </div>
