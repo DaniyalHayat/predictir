@@ -170,6 +170,7 @@ test('existing research families receive preference without claiming a forecast 
   assert.equal(mixed.markets.length, 20);
   assert.ok(mixed.markets.some(row => row.research_family === null));
   assert.ok(mixed.markets.some(row => row.research_family === 'crypto'));
+  assert.equal(mixed.markets[0].research_family, 'crypto', 'A sampled research family should open first while the remaining regular contracts stay available');
 });
 
 test('a sufficient regular listing page stops pagination, deduplicates markets, and keeps book reads capped', async () => {

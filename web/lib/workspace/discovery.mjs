@@ -138,7 +138,7 @@ function sampleMarkets(markets,random){
     if(events.has(event))remaining.push(row);
     else{events.add(event);selected.push(row);}
   }
-  return selected.concat(remaining).slice(0,SAMPLE_SIZE);
+  return selected.concat(remaining).slice(0,SAMPLE_SIZE).sort((a,b)=>researchWeight(b)-researchWeight(a));
 }
 
 export function createMarketDiscovery({getter=request,now=Date.now,random=Math.random}={}){
