@@ -4,7 +4,7 @@ import {createReadStream} from 'node:fs';
 import {resolve,extname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {isIP} from 'node:net';
-import {createHash} from 'node:crypto';
+import {createHash,createHmac} from 'node:crypto';
 import {monitorEventLoopDelay} from 'node:perf_hooks';
 import {GET,POST} from '../app/api/[...path]/route.js';
 import {sizePaperPosition} from '../lib/paper/risk.ts';
@@ -31,6 +31,7 @@ import {createPaperScenarioActions,paperActionError} from '../lib/workspace/pape
 import {HEADLINE_REPLAY_MAX_BYTES,STREAM_LEASE_MAX_BYTES} from '../lib/workspace/proxy.mjs';
 import {STREAM_LEASE_MS,validStreamLease,parseStreamLeaseRequest} from '../lib/stream-lease.mjs';
 import {ACCESS_REQUESTS_INTERNAL_PATH,createAccessRequestsBackend,scrubExpiredAccessRequests} from '../lib/workspace/access-requests-backend.mjs';
+import {ACCESS_ADMISSION_INTERNAL_PATH,validAccessAdmissionKind,configuredCloudflareOrigin} from '../lib/workspace/access-admission.mjs';
 
 const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json','.svg':'image/svg+xml','.png':'image/png'};
 const productionDefault=process.env.NODE_ENV==='production'||Boolean(process.env.RAILWAY_ENVIRONMENT_ID);
@@ -69,13 +70,15 @@ export function createMarketServer({feed:injectedFeed,storageEnabled=cloudEnable
   streamMonthlyMinutes=Number(process.env.MARKET_STREAM_MINUTES||18000),streamMonthlyBytes=Number(process.env.MARKET_STREAM_BYTE_LIMIT||60000000000),
   streamMaxConnections=Number(process.env.MARKET_STREAM_MAX_CONNECTIONS||32),streamMaxPerIP=Number(process.env.MARKET_STREAM_MAX_PER_IP||8),
   monthlyAssistantDollars=Number(process.env.ASSISTANT_MONTHLY_BUDGET_USD||3),logger,telemetry=runtimeTelemetry,
-  databaseReadinessEnabled=azureMode()==='live',accountOptions={}}={}){
+  databaseReadinessEnabled=azureMode()==='live',accountOptions={},cloudflareAppOrigin=process.env.CLOUDFLARE_APP_ORIGIN}={}){
   if(!Number.isInteger(streamMaxConnections)||streamMaxConnections<1||streamMaxConnections>128||
     !Number.isInteger(streamMaxPerIP)||streamMaxPerIP<1||streamMaxPerIP>16||streamMaxPerIP>streamMaxConnections)throw new RangeError('Invalid streaming connection limits');
+  cloudflareAppOrigin=configuredCloudflareOrigin(cloudflareAppOrigin);
   const shareEnv={PREDICTIR_SHARE_ACCESS:shareAccess?'1':'0',PREDICTIR_SHARE_TOKEN_HASH:shareTokenHash,
     PREDICTIR_CANARY_TOKEN_HASH:canaryTokenHash,MARKET_EDGE_SECRET:edgeSecret};
   const admitApplication=createAdmission(1200,120),admitHeavy=createAdmission(1200,azureHeavyRequestsPerWindow);
   const admitAccessRequest=createAdmission(120,20),admitAccessStatus=createAdmission(360,24),admitAccessOwner=createAdmission(120,30);
+  const admitSharedAccess={'owner-sign-in':createAdmission(300,10),'failed-share':createAdmission(300,10)};
   const ownerAccessActions=new Set(['list','decide','subscribe','unsubscribe']);
   const streamByIP=new Map(),streamLeases=new Map();let connections=0,disabled=false,previousCpu=process.cpuUsage();
   const recentLogs=[],logPipeline=createLogPipeline({write:line=>{const record=JSON.parse(line);recentLogs.push(record);if(recentLogs.length>200)recentLogs.shift();if(production&&!logger)process.stdout.write(line+'\n');}});
@@ -131,6 +134,7 @@ export function createMarketServer({feed:injectedFeed,storageEnabled=cloudEnable
     reserve:stamp=>!disabled&&storageEnabled()&&storage().consume('azure-public-book-poll#'+new Date(stamp).toISOString().slice(0,10),2400,1,172800)}):null;
   const feed=injectedFeed||publicFeed||marketFeed,quoteTransport=feed.transport||'exchange-websocket';
   const allowedOrigins=new Set(isAzure?[azureOrigin()]:['https://predictir.dev','https://www.predictir.dev']);
+  if(!isAzure&&cloudflareAppOrigin)allowedOrigins.add(cloudflareAppOrigin);
   function validOrigin(origin){
     if(!origin)return true;if(allowedOrigins.has(origin))return true;
     if(!production){try{const u=new URL(origin);return u.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(u.hostname);}catch{}}
@@ -272,6 +276,30 @@ export function createMarketServer({feed:injectedFeed,storageEnabled=cloudEnable
         const status=await checkDatabase();
         return json(res,{status:status===200?'ready':'unavailable'},status);
       }
+      if(url.pathname===ACCESS_ADMISSION_INTERNAL_PATH){
+        if(!shareAccess||url.search)return json(res,{error:'Unknown API route'},404);
+        if(!edgeVerified)return json(res,{error:'Service authorization required'},401);
+        if(!isIP(String(req.headers['x-market-client-ip']||''))||!isCountryAllowed(String(req.headers['x-market-country']||'')))
+          return json(res,{error:'Open this action from the application.'},403);
+        if(req.method!=='POST'){res.setHeader('Allow','POST');return json(res,{error:'Use POST.'},405);}
+        if(!validOrigin(req.headers.origin))return json(res,{error:'This origin is not allowed'},403);
+        if(String(req.headers['content-type']||'').split(';',1)[0].trim().toLowerCase()!=='application/json')
+          return json(res,{error:'Use application/json.'},415);
+        const deadline=setTimeout(()=>{res.statusCode=408;req.destroy();},5000);
+        let raw;try{raw=await readBody(req,80);}finally{clearTimeout(deadline);}
+        const input=JSON.parse(raw);
+        if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==1||!validAccessAdmissionKind(input.kind))
+          throw new RangeError('Invalid access admission request.');
+        if(!storageEnabled())return json(res,{error:'Access admission is temporarily unavailable.'},503);
+        const activeStorage=storage(),window=Math.floor(now()/rateWindowMs),prefix='access-admission#'+input.kind+'#'+window;
+        if(!admitSharedAccess[input.kind](identity,window)){
+          res.setHeader('Retry-After','60');return throttle('throttle_access_admission',{allowed:false});
+        }
+        const fingerprint=createHmac('sha256',edgeSecret).update(input.kind+'\0'+identity).digest('hex');
+        const allowed=await activeStorage.consume(prefix+'#ip#'+fingerprint,10,1,120)&&await activeStorage.consume(prefix+'#total',300,1,120);
+        if(!allowed){res.setHeader('Retry-After','60');return throttle('throttle_access_admission',{allowed:false});}
+        return json(res,{allowed:true});
+      }
       if(url.pathname===ACCESS_REQUESTS_INTERNAL_PATH){
         if(!shareAccess||!accessRequestsEnabled||url.search)return json(res,{error:'Unknown API route'},404);
         if(!edgeVerified)return json(res,{error:'Service authorization required'},401);
@@ -403,7 +431,7 @@ export function createMarketServer({feed:injectedFeed,storageEnabled=cloudEnable
       }
       if(url.pathname==='/api/session'||url.pathname.startsWith('/api/account/')){
         await quota(2,req.method==='GET'?'paper-reads':'work');const body=['POST','PUT'].includes(req.method)?await readBody(req,url.pathname==='/api/account/portfolio'?1500000:20000):undefined;
-        const handler=makeAccountHandler({storage:storageEnabled()?storage():null,secret:process.env.ACCOUNT_COOKIE_SECRET||serviceSecret,secure:production,...accountOptions});
+        const handler=makeAccountHandler({storage:storageEnabled()?storage():null,secret:process.env.ACCOUNT_COOKIE_SECRET||serviceSecret,secure:production,...accountOptions,cloudflareAppOrigin});
         const output=await handler(new Request('http://localhost'+req.url,{method:req.method,headers:req.headers,...(body?{body}:{})}),
           url.pathname.slice(5),{guestOnly:accessKind==='canary'});
         const outputHeaders=Object.fromEntries(output.headers),cookies=output.headers.getSetCookie();if(cookies.length)outputHeaders['set-cookie']=cookies;

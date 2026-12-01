@@ -5,6 +5,7 @@ import {readProxyBody} from './workspace/proxy.mjs';
 import {accessIngress} from './workspace/access-ingress.mjs';
 import {accessChallengeConfig,validateAccessChallenge} from './workspace/access-challenge.mjs';
 import {createAdmission} from './runtime/admission.mjs';
+import {sharedAccessAdmission} from './workspace/access-admission.mjs';
 
 const receiptCookie='__Host-predictir-access-receipt';
 const ownerCookie='__Host-predictir-access-owner';
@@ -132,6 +133,11 @@ export async function handleAccessRequest(request,operation,{env=process.env,now
         .update('predictir.access.owner.attempt\0'+(regional.ip||'unknown')).digest('hex');
       if(!admitOwnerSignIn(fingerprint,Math.floor(now/60000)))
         return response({error:'Too many attempts. Try again in one minute.'},429);
+      if(env.PREDICTIR_HOSTING==='cloudflare'){
+        const admission=await sharedAccessAdmission('owner-sign-in',regional,{env,fetcher,signal:request.signal});
+        if(!admission.allowed)return response({error:admission.status===429?'Too many attempts. Try again in one minute.':'The owner access check is temporarily unavailable.'},
+          admission.status,[],admission.retryAfterSeconds);
+      }
       const {code}=await jsonBody(request,160);
       if(typeof code!=='string'||!tokenPattern.test(code)||!equal(digest(code),env.PREDICTIR_ACCESS_OWNER_HASH))
         return response({error:'The owner code is invalid.'},401);
