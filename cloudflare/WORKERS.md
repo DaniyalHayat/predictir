@@ -52,7 +52,9 @@ Start with an unrouted version: `npm --prefix web run cloudflare:upload`. Keep `
 
 Then attach only `edge.predictir.dev` as a Custom Domain and deploy with `npm --prefix web run cloudflare:deploy`. Verify private entry, approval access, actual quotes, paper persistence, one bounded generated answer and hosted CPU outcomes. Keep the existing Vercel and Azure routes intact.
 
-For provider-managed builds, use the repository root with build command `npm --prefix web ci && npm --prefix web run cloudflare:build` and the commands above for production deploy or version upload. Keep automatic publication paused until the release gates pass. CI builds and tests without hosting credentials.
+For provider-managed builds, use the repository root with build command `npm --prefix web ci && npm --prefix web run cloudflare:build`. Set the Worker Previews command to `npm --prefix web run cloudflare:ci-preview`; the pinned Wrangler creates or updates a Preview with `wrangler preview`. The production deploy and unrouted version-upload commands above target the main Worker, rather than a Worker Preview.
+
+The `previews` configuration declares only the hosting marker. Do not copy production service or AI secrets into Previews Base or an individual Preview. Missing private configuration must keep returning 503. Keep `workers_dev=false`, `preview_urls=false` and no domain routes while preparing these builds. CI builds and tests without hosting credentials; production activation remains gated separately.
 
 Use the narrow Workers Editor role and zone-scoped route permission. The current Free plan allows 10 ms CPU per request; local elapsed time does not establish hosted CPU usage. A plan change requires an observed need and a separate cost decision.
 

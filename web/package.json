@@ -9,6 +9,7 @@
     "cloudflare:next-build": "node tools/cloudflare-next-build.mjs",
     "cloudflare:build": "opennextjs-cloudflare build",
     "cloudflare:preview": "opennextjs-cloudflare preview",
+    "cloudflare:ci-preview": "wrangler preview",
     "cloudflare:dry-run": "wrangler deploy --dry-run",
     "cloudflare:runtime-check": "node tools/cloudflare-runtime-check.mjs",
     "cloudflare:browser-check": "node tools/cloudflare-browser-check.mjs",

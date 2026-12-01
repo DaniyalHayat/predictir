@@ -64,6 +64,11 @@ export function paperEntryFailure(notices) {
   return new CheckFailure(`paper entry refused by ${cause}: ${reason || 'No visible refusal details.'}`);
 }
 
+export async function openPaperPosition(page) {
+  await page.getByRole('tab', { name: 'Paper position', exact: true }).click();
+  await page.getByRole('heading', { name: 'Paper trade', exact: true }).waitFor({ timeout: TIMEOUT });
+}
+
 export async function waitForActualCatalog({ read, retry, wait, now = Date.now, timeoutMs = 125000 }) {
   const deadline = now() + timeoutMs;
   let retries = 0;
@@ -463,8 +468,7 @@ async function journey(page, settings, { cold = false, demo = false, priorPositi
 
     await check('paper position view', async () => {
       const openedAt = performance.now();
-      await page.getByRole('tab', { name: 'Paper position', exact: true }).click();
-      await page.getByRole('heading', { name: 'Paper position', exact: true }).waitFor({ timeout: TIMEOUT });
+      await openPaperPosition(page);
       mark('paper_tab_ms', openedAt);
     });
     let positionId = priorPosition?.id;

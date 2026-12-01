@@ -13,5 +13,6 @@
     "html_handling": "none",
     "not_found_handling": "none"
   },
-  "vars": {"PREDICTIR_HOSTING": "cloudflare"}
+  "vars": {"PREDICTIR_HOSTING": "cloudflare"},
+  "previews": {"vars": {"PREDICTIR_HOSTING": "cloudflare"}}
 }
