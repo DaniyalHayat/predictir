@@ -53,7 +53,7 @@ test('the actual Summary and full Analysis Assistant ask for generated output an
 });
 
 test('the actual Assistant distinguishes generated prose, deterministic output and AI evidence ranking using the server provenance',async t=>{
-  for(const [mode,label] of [['azure-generated','AI explanation · sourced research'],['azure-deterministic','Verified source explanation'],['azure-foundry','Source explanation · AI-ranked evidence']]){
+  for(const [mode,label] of [['azure-generated','AI explanation · sourced research'],['azure-deterministic','Verified source explanation'],['deterministic-research-readback','Verified source explanation'],['azure-foundry','Source explanation · AI-ranked evidence']]){
     const app=await panel(mode);t.after(()=>app.close());assert.ok(app.find(node=>node.type==='p'&&node.props?.children===label),mode);app.close();
   }
 });
