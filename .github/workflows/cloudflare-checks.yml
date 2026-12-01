@@ -1,0 +1,60 @@
+name: Cloudflare Worker checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build-and-check-worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.12.1'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+      - name: Check Worker admission and request boundaries
+        run: node --test tests/cloudflare-fetch.test.mjs tests/cloudflare-ingress.test.mjs tests/cloudflare-origin.test.mjs tests/access-admission.test.mjs
+      - name: Check types
+        run: npm run typecheck
+      - name: Build the real frontend Worker
+        run: npm run cloudflare:build
+      - name: Check upload and actual compiled runtime
+        run: npm run cloudflare:runtime-check
+      - name: Prepare isolated browser tooling
+        timeout-minutes: 3
+        run: |
+          npm install --prefix "$RUNNER_TEMP/predictir-browser" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright@1.61.1
+          if command -v google-chrome >/dev/null; then
+            echo 'PREDICTIR_CANARY_BROWSER=chrome' >> "$GITHUB_ENV"
+          else
+            "$RUNNER_TEMP/predictir-browser/node_modules/.bin/playwright" install --only-shell chromium
+          fi
+      - name: Check private entry, quotes, paper persistence and navigation in workerd
+        timeout-minutes: 3
+        env:
+          PREDICTIR_PLAYWRIGHT_DIR: ${{ runner.temp }}/predictir-browser
+        run: npm run cloudflare:browser-check
