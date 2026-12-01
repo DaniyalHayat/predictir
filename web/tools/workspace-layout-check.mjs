@@ -78,6 +78,25 @@ try {
   assert(await panel.evaluate(node => node.clientHeight) >= geometry.body, 'Shrinking summary must give content more room');
   await page.getByRole('tab', {name: 'Execution lab', exact: true}).click();
   await page.locator('.execution-lab').waitFor();
+  await page.setViewportSize({width: 1440, height: 900});
+  await splitter.press('End');
+  const closedMaximum = Number(await splitter.getAttribute('aria-valuemax'));
+  await page.getByRole('button', {name: 'Ask why about this contract', exact: true}).click();
+  await page.locator('.assistant-panel').waitFor();
+  await page.waitForFunction(maximum => Number(document.querySelector('[aria-label="Market list width"]').getAttribute('aria-valuemax')) < maximum, closedMaximum);
+  await splitter.press('End');
+  assert(await page.locator('#contract-content').evaluate(node => node.getBoundingClientRect().width) >= 428, 'The open assistant must leave the contract its reserved width');
+  await page.keyboard.press('Escape');
+  await page.locator('.assistant-panel').waitFor({state: 'detached'});
+  await page.waitForFunction(maximum => Number(document.querySelector('[aria-label="Market list width"]').getAttribute('aria-valuemax')) === maximum, closedMaximum);
+  await splitter.press('End');
+  assert.equal(Number(await splitter.getAttribute('aria-valuenow')), closedMaximum, 'Closing the assistant must restore available catalog width');
+  await page.setViewportSize({width: 1366, height: 768});
+  const overlayMaximum = Number(await splitter.getAttribute('aria-valuemax'));
+  await page.getByRole('button', {name: 'Ask why about this contract', exact: true}).click();
+  await page.locator('.assistant-panel').waitFor();
+  assert.equal(Number(await splitter.getAttribute('aria-valuemax')), overlayMaximum, 'An overlaid assistant must not consume layout width');
+  await page.keyboard.press('Escape');
   for (const viewport of [{width: 1024, height: 768}, {width: 1920, height: 1080}, {width: 683, height: 384}]) {
     await page.setViewportSize(viewport);
     if (viewport.width <= 760) await page.locator('.market-select').first().click();

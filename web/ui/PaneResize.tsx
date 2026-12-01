@@ -1,10 +1,10 @@
 import {useEffect, useRef, useState} from 'react';
 import type {KeyboardEvent, PointerEvent} from 'react';
 
-type Props = {paneId: string; label: string; axis?: 'horizontal' | 'vertical'; minimum: number; maximum: number; reserve: number; preference?: string};
+type Props = {paneId: string; label: string; axis?: 'horizontal' | 'vertical'; minimum: number; maximum: number; reserve: number; preference?: string; reservedPane?: string};
 const storageKey = (id: string, preference: string) => `predictir:pane:${id}:${preference}:v1`;
 
-export default function PaneResize({paneId, label, axis = 'horizontal', minimum, maximum, reserve, preference = 'default'}: Props) {
+export default function PaneResize({paneId, label, axis = 'horizontal', minimum, maximum, reserve, preference = 'default', reservedPane}: Props) {
   const [size, setSize] = useState(minimum);
   const [limit, setLimit] = useState(maximum);
   const [floor, setFloor] = useState(minimum);
@@ -43,19 +43,32 @@ export default function PaneResize({paneId, label, axis = 'horizontal', minimum,
       const cssMinimum = horizontal ? style.minWidth : style.minHeight;
       const renderedMaximum = cssMaximum.endsWith('px') ? Number.parseFloat(cssMaximum) : Infinity;
       const renderedMinimum = cssMinimum.endsWith('px') ? Number.parseFloat(cssMinimum) : 1;
-      const max = Math.max(renderedMinimum, Math.floor(Math.min(maximum, available - reserve, renderedMaximum)));
+      const occupied = reservedPane ? [...container.querySelectorAll<HTMLElement>(reservedPane)].reduce((total, sibling) => {
+        const siblingStyle = getComputedStyle(sibling);
+        if (siblingStyle.display === 'none' || ['fixed', 'absolute'].includes(siblingStyle.position)) return total;
+        const rect = sibling.getBoundingClientRect();
+        return total + (horizontal ? rect.width : rect.height);
+      }, 0) : 0;
+      const max = Math.max(renderedMinimum, Math.floor(Math.min(maximum, available - reserve - occupied, renderedMaximum)));
       const min = Math.min(minimum, max);
       bounds.current = {min, max};
       setLimit(max);
       setFloor(min);
       apply(current.current);
     };
-    update();
     const observer = new ResizeObserver(update);
-    observer.observe(container);
+    const watch = () => {
+      observer.disconnect();
+      observer.observe(container);
+      if (reservedPane) container.querySelectorAll(reservedPane).forEach(sibling => observer.observe(sibling));
+      update();
+    };
+    watch();
+    const children = new MutationObserver(watch);
+    if (reservedPane) children.observe(container, {childList: true});
     window.addEventListener('resize', update);
-    return () => { observer.disconnect(); window.removeEventListener('resize', update); target.style.removeProperty('--pane-size'); pane.current = null; drag.current = null; };
-  }, [paneId, horizontal, minimum, maximum, reserve, key]);
+    return () => { observer.disconnect(); children.disconnect(); window.removeEventListener('resize', update); target.style.removeProperty('--pane-size'); pane.current = null; drag.current = null; };
+  }, [paneId, horizontal, minimum, maximum, reserve, key, reservedPane]);
 
   function start(event: PointerEvent<HTMLDivElement>) {
     if (!event.isPrimary || event.button !== 0) return;
