@@ -24,12 +24,12 @@ Independent forecasts cover selected sports, economic, travel, weather and crypt
 | --- | --- |
 | [`web/`](web/) | Shared React and TypeScript app, research services and tests |
 | [`azure/`](azure/) | Azure deployment configuration and maintenance workbench |
-| [`cloudflare/`](cloudflare/) | DNS, HTTPS and private-access operating policy |
+| [`cloudflare/`](cloudflare/) | DNS, HTTPS, private access and the Workers frontend |
 | [`components/`](components/) | Go depth replay, Java scoring and Ruby/MongoDB research receipts |
 | [`connector/`](connector/) | Separate Python public-data adapter |
 | [Python exporter](docs/python-research.md) | Public market snapshots and illustrative gaming/lodging spreadsheets |
 
-The main deployment uses Vercel, Railway and Supabase PostgreSQL. The Azure edition uses Container Apps, a private API and PostgreSQL, Key Vault and Azure Monitor. Both use the same app source.
+The main deployment uses Vercel, Railway and Supabase PostgreSQL. The Azure edition uses Container Apps, a private API and PostgreSQL, Key Vault and Azure Monitor. The Workers target builds the same interface with OpenNext and uses the Railway backend; hosted activation remains gated by private-access and runtime checks.
 
 ## Run locally
 
