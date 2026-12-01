@@ -32,6 +32,19 @@ test('private HTML, PDFs and APIs stay inside access matching while compiled ass
   assert.match(staticPolicy,/script-src 'self' https:\/\/www.googletagmanager.com/);
 });
 
+test('only the static workbench uses a nonce-free script policy while Next pages keep fresh strict nonces',()=>{
+  const lab=proxy(new NextRequest('https://predictir.dev/lab.html'));
+  const policy=lab.headers.get('content-security-policy')!;
+  assert.equal(policy,contentSecurityPolicy({development:process.env.NODE_ENV==='development'}));
+  assert.doesNotMatch(policy,/nonce-|strict-dynamic/);
+  assert.match(policy,/script-src-attr 'none'/);
+  if(process.env.NODE_ENV!=='development')assert.ok(!policy.split('; ').find(value=>value.startsWith('script-src '))!.includes("'unsafe-inline'"));
+  for(const path of ['/','/account','/lab.html/','/lab.html/other']){
+    const response=proxy(new NextRequest('https://predictir.dev'+path));
+    assert.match(response.headers.get('content-security-policy')!,/nonce-[A-Za-z0-9+/]{24}.*strict-dynamic/);
+  }
+});
+
 test('private entry protects HTML, PDFs and data while a redeemed cookie preserves application hydration',async t=>{
   const keys=['PREDICTIR_SHARE_ACCESS','PREDICTIR_SHARE_TOKEN_HASH','PREDICTIR_CANARY_TOKEN_HASH','MARKET_EDGE_SECRET'],previous=keys.map(key=>process.env[key]);
   const token='private-fixture-token-'.repeat(3),canary='canary-fixture-token-'.repeat(3);
