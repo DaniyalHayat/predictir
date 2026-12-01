@@ -483,28 +483,41 @@ export async function assistantResponse(request,{createClient,generate=streamTex
           /\b(execution lab|order flow|hawkes|inventory skew|execution schedule)\b/i.test(question))return {toolChoice:{type:'tool',toolName:'analyze_execution_lab'}};
         return stepNumber>=2?{toolChoice:'none'}:undefined;
       },onFinish:async()=>{await client?.close();},onError:async()=>{await client?.close();}});
-    const encoder=new TextEncoder(),body=new ReadableStream({async start(controller){let sent=false,failed=false,answer='',pendingText='';
+    const consume=async emit=>{let sent=false,failed=false,generated=false,answer='',pendingText='';
       try{for await(const part of result.fullStream){if(part.type==='text-delta'){
-          if(pendingText||(tools.get_research&&!checkedResearch)||qualitativeRequired())pendingText+=part.text;
-          else{controller.enqueue(encoder.encode(part.text));answer+=part.text;sent=true;}
+          if(generatedAnalysis||pendingText||(tools.get_research&&!checkedResearch)||qualitativeRequired())pendingText+=part.text;
+          else{emit(part.text);answer+=part.text;sent=true;generated=true;}
         }
         else if(part.type==='finish'){
           const units=assistantChargeUnits(part.totalUsage);
           if(reservation?.reservation_id&&units!==null)await fetcher(new URL('/internal/assistant/settle',backend),{method:'POST',headers,body:JSON.stringify({reservation_id:reservation.reservation_id,billed_milliusd:units}),signal:AbortSignal.timeout(5000)}).catch(()=>{});
-        }else if(part.type==='error'){controller.enqueue(encoder.encode('The research assistant is temporarily unavailable. The source analysis and paper-position tools remain available.'));sent=true;failed=true;break;}}
+        }else if(part.type==='error'||part.type==='abort'){emit('The research assistant is temporarily unavailable. The source analysis and paper-position tools remain available.');sent=true;failed=true;break;}}
         const explanation=qualitativeRequired()?(generatedAnalysis?qualitativeExplanation(pendingText):generatedPaperClaim(pendingText)?'':pendingText):pendingText;
         if(explanation.trim()&&!failed&&checkedResearch){
-          controller.enqueue(encoder.encode(explanation));answer+=explanation;sent=true;
+          emit(explanation);answer+=explanation;sent=true;generated=true;
         }
-        if((sent||pendingText)&&!failed){
+        if((sent||pendingText||generatedAnalysis&&checkedResearch)&&!failed){
           const verified=verifiedResearchNotes(checkedResearch,ticker,Date.now(),checkedContract,generatedAnalysis&&!currentIndependentForecast(checkedResearch));
           const uncited=[...sources.values()].filter(row=>!answer.includes(row.url)&&!verified.includes(row.url));
-          if(verified){controller.enqueue(encoder.encode((sent?'\n\n':'')+verified));sent=true;}
-          if(uncited.length)controller.enqueue(encoder.encode('\n\n'+sourceLinks(uncited)));
+          if(verified){emit((sent?'\n\n':'')+verified);sent=true;}
+          if(uncited.length)emit('\n\n'+sourceLinks(uncited));
         }
-        if(!sent)controller.enqueue(encoder.encode('The assistant returned no explanation. Please ask a narrower question about the selected contract.'));
-      }catch{controller.enqueue(encoder.encode('The research connection was interrupted. Please try again.'));}
-      finally{await client?.close().catch(()=>{});controller.close();}
+        if(!sent)emit('The assistant returned no explanation. Please ask a narrower question about the selected contract.');
+      }catch{failed=true;emit('The research connection was interrupted. Please try again.');}
+      finally{await client?.close().catch(()=>{});}
+      return {generated:generated&&!failed,failed};
+    };
+    if(generatedAnalysis){
+      let answer='';
+      const outcome=await consume(text=>{answer+=text;});
+      if(outcome.failed)return Response.json({error:'The research assistant is temporarily unavailable. The source analysis and paper-position tools remain available.'},
+        {status:503,headers:PRIVATE_HEADERS});
+      return new Response(answer,{headers:{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store',
+        'X-Research-Model':outcome.generated?MODEL:'deterministic-research-readback','X-Research-Transport':'MCP Streamable HTTP',
+        ...(outcome.generated?{'X-Research-Provider':'vercel-ai-gateway'}:{})}});
+    }
+    const encoder=new TextEncoder(),body=new ReadableStream({async start(controller){
+      try{await consume(text=>controller.enqueue(encoder.encode(text)));}finally{controller.close();}
     }});
     return new Response(body,{headers:{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store','X-Research-Model':MODEL,'X-Research-Transport':'MCP Streamable HTTP'}});
   }catch(error){

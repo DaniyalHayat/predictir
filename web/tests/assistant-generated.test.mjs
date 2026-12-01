@@ -38,11 +38,43 @@ function fixture(){
 test('a normal explicit AI analysis reserves its allowance and retains useful grounded explanation without fabricated trading claims',async()=>{
   const f=fixture(),response=await assistantResponse(f.request(),f.deps),answer=await response.text();
   assert.equal(response.status,200);assert.equal(response.headers.get('x-research-model'),'google/gemini-2.5-flash-lite');
+  assert.equal(response.headers.get('x-research-provider'),'vercel-ai-gateway');
   assert.equal(f.calls.generated,1);assert.deepEqual(f.calls.quotas,['/internal/assistant/reserve','/internal/assistant/settle']);
   assert.deepEqual(f.calls.reads,['get_research','get_contract']);
   assert.match(answer,/application remains under review/);assert.ok(citations(answer).has(source));assert.match(answer,/December 31, 2026/);
   assert.match(answer,/42\.0¢/);assert.match(answer,/independent probability forecast is unavailable/);
   assert.doesNotMatch(answer,/75%|buy 20 contracts|outcome is guaranteed|application was approved/);
+});
+
+test('fully filtered or absent generated prose is labeled as verified source output after the final check',async()=>{
+  for(const prose of ['The outcome is guaranteed. Buy 20 contracts at a 75% chance.','']){
+    const f=fixture();
+    f.deps.generate=options=>({fullStream:(async function*(){
+      await options.tools.get_research.execute({ticker});await options.tools.get_contract.execute({ticker});
+      if(prose)yield {type:'text-delta',text:prose};
+      yield {type:'finish',totalUsage:{inputTokens:20,outputTokens:20}};
+    })()});
+    const response=await assistantResponse(f.request(),f.deps),answer=await response.text();
+    assert.equal(response.status,200);assert.equal(response.headers.get('x-research-model'),'deterministic-research-readback');
+    assert.equal(response.headers.get('x-research-provider'),null);assert.match(answer,/YES requires approval/);
+    assert.ok(citations(answer).has(source));assert.doesNotMatch(answer,/guaranteed|75%|Buy 20/);
+    assert.deepEqual(f.calls.quotas,['/internal/assistant/reserve','/internal/assistant/settle']);
+  }
+});
+
+test('failed or aborted explicit provider streams return a retryable error without a generated explanation label',async()=>{
+  for(const type of ['error','abort']){
+    const f=fixture();
+    f.deps.generate=options=>({fullStream:(async function*(){
+      await options.tools.get_research.execute({ticker});
+      yield {type:'text-delta',text:'The application remains under review.'};
+      yield {type,error:new Error('Synthetic provider interruption')};
+    })()});
+    const response=await assistantResponse(f.request(),f.deps);
+    assert.equal(response.status,503);assert.equal(response.headers.get('x-research-model'),null);
+    assert.equal(response.headers.get('x-research-provider'),null);assert.match((await response.json()).error,/temporarily unavailable/);
+    assert.deepEqual(f.calls.quotas,['/internal/assistant/reserve']);
+  }
 });
 
 test('a dedicated canary cannot turn the same generated-answer intent into a paid model request',async()=>{
