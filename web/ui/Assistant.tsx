@@ -35,8 +35,16 @@ function requestHistory(history:Message[]){
 
 type Props=Snapshot&{onClose:()=>void;model?:Model;launch?:Launch;generativeFollowUps?:boolean};
 
+export function assistantAnswerProvenance(model:string|null){
+  if(model==='google/gemini-2.5-flash-lite'||model==='azure-generated')return 'AI explanation · sourced research';
+  if(model==='azure-foundry')return 'Source explanation · AI-ranked evidence';
+  if(model==='azure-deterministic'||model?.startsWith('deterministic-'))return 'Verified source explanation';
+  return 'Contract explanation';
+}
+
 export default function Assistant({market,book,fees,research,history,onClose,model='validated',launch,generativeFollowUps=false}:Props){
   const [messages,setMessages]=useState<Message[]>([]),[input,setInput]=useState(''),[stage,setStage]=useState(''),[error,setError]=useState('');
+  const [answerModes,setAnswerModes]=useState<Record<number,string>>({});
   const [mode,setMode]=useState<'answer'|'lab'>('answer'),[evidence,setEvidence]=useState<Evidence|undefined>(launch?.evidence),[snapshot,setSnapshot]=useState<Snapshot|null>(null);
   const [compact,setCompact]=useState(false);
   const cancel=useRef<AbortController|null>(null),turns=useRef<Message[]>([]);
@@ -100,7 +108,9 @@ export default function Assistant({market,book,fees,research,history,onClose,mod
       }
       setStage('research');
       const guided=!(turn.typed&&generativeFollowUps&&launch?.panel==='analysis');
-      const body=JSON.stringify(assistantPayload(market.ticker,model,requestHistory(next),guided?launch:undefined));
+      const generated=generativeFollowUps&&launch?.panel==='analysis';
+      const context=generated?{...launch,detail:'full' as const}:guided?launch:undefined;
+      const body=JSON.stringify({...assistantPayload(market.ticker,model,requestHistory(next),context),...(generated?{answer:'generated'}:{})});
       const requestAnswer=()=>fetch('/api/assistant',{method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,body});
       let response=await requestAnswer();
       const retryDelay=retryAfterMilliseconds(response.headers.get('retry-after'),{fallback:0,maximum:86400000});
@@ -124,6 +134,7 @@ export default function Assistant({market,book,fees,research,history,onClose,mod
         throw new Error(detail?.error||'The assistant is temporarily unavailable.');
       }
       if(!response.body||!(response.headers.get('content-type')||'').includes('text/plain'))throw new Error('The assistant returned an unexpected response.');
+      setAnswerModes(current=>({...current,[next.length]:assistantAnswerProvenance(response.headers.get('x-research-model'))}));
       reader=response.body.getReader();
       const decoder=new TextDecoder();
       let lastPaint=0;
@@ -188,7 +199,7 @@ export default function Assistant({market,book,fees,research,history,onClose,mod
         <div className="assistant-transcript">
           {messages.map((message,i)=>message.role==='user'?
             i===0&&automatic?null:<p className="assistant-question" key={i}><small>Your question</small>{message.content}</p>:
-            message.content?<Answer key={i} text={message.content} deep={deep} contractTitle={contractTitle(market)}/>:null)}
+            message.content?<div key={i}>{answerModes[i]&&<p className="assistant-eyebrow">{answerModes[i]}</p>}<Answer text={message.content} deep={deep} contractTitle={contractTitle(market)}/></div>:null)}
         </div>
         {error&&<div className="notice error assistant-retry" role="alert"><p>{error}</p><button type="button" className="text-button" onClick={()=>send('',true)}>Retry question</button></div>}
         {!busy&&!error&&(!automatic||latest?.content)&&<div className="assistant-next">
