@@ -87,6 +87,20 @@ test('missing quote blocks a fill with an explained recovery that can refresh an
   await app.form().props.onSubmit(event());await app.flush();assert.equal(app.ledger.positions.length,1);assert.equal(app.calls.length,2);
 });
 
+test('a valid refreshed quote recovers from a future-dated parent book and permits a real paper buy',async()=>{
+  const tolerated=panel({initialBook:{...book,as_of:new Date(now+5000).toISOString()}});await tolerated.flush();
+  assert.equal(tolerated.button('Record paper buy').props.disabled,false);
+  const future={...book,as_of:new Date(now+60000).toISOString()},app=panel({initialBook:future});await app.flush();
+  assert.equal(app.button('Record paper buy').props.disabled,true);
+  const reason=app.find(node=>node.props?.id===app.button('Record paper buy').props['aria-describedby']);
+  assert.match(app.text(reason),/future|refresh|90 seconds/i);
+  await app.button('Refresh paper quote').props.onClick();await app.flush();
+  assert.equal(app.button('Record paper buy').props.disabled,false);
+  await app.form().props.onSubmit(event());await app.flush();
+  assert.equal(app.ledger.positions.length,1);assert.equal(app.ledger.positions[0].remaining_quantity,10);
+  assert.equal(app.ledger.positions[0].quote_as_of,book.as_of);assert.equal(app.recoveries,0);assert.equal(app.calls.length,2);
+});
+
 test('each unsafe account, market or book condition explains why manual entry is unavailable',async()=>{
   const cases=[
     [{engineAvailable:false},/paper.*(loading|ready)|engine/i],

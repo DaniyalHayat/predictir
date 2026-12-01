@@ -24,7 +24,7 @@ export default function Paper({market,book,forecast,fees,now=Date.now(),preset,o
   const entered=[low,point,high].map(value=>value===''?NaN:Number(value)/100);
   const validForecast=entered.every(Number.isFinite)&&0<=entered[0]&&entered[0]<=entered[1]&&entered[1]<=entered[2]&&entered[2]<=1;
   const capital=useMemo(()=>{try{return paperCapital(ledger,Number(bankroll));}catch{return null;}},[ledger,bankroll]);
-  const currentBook=[refreshedBook,book].filter(value=>value?.ticker===market.ticker&&Number.isFinite(Date.parse(value.as_of)))
+  const currentBook=[refreshedBook,book].filter(value=>value?.ticker===market.ticker&&Number.isFinite(Date.parse(value.as_of))&&Date.parse(value.as_of)<=now+5000)
     .sort((left,right)=>Date.parse(right.as_of)-Date.parse(left.as_of))[0]||book;
   const entry=useMemo(()=>paperEntryPreview({engine,ledger,bankroll,storageError,market,book:currentBook,side,quantity,budget,coefficient,now}),
     [engine,ledger,bankroll,storageError,market,currentBook,side,quantity,budget,coefficient,now]);
