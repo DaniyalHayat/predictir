@@ -43,9 +43,10 @@ class LocalThrottle extends Error {
     super(message);this.status=429;this.reason=reason;
   }
 }
-function foundryAllowance(){
-  const daily=Number(process.env.AZURE_FOUNDRY_DAILY_CALLS||0),monthly=Number(process.env.AZURE_FOUNDRY_MONTHLY_CALLS||0);
-  return process.env.AZURE_FOUNDRY_ENABLED==='1'&&Number.isInteger(daily)&&daily>=1&&daily<=30&&Number.isInteger(monthly)&&monthly>=daily&&monthly<=300
+function azureAIAllowance(){
+  const daily=Number(process.env.AZURE_AI_DAILY_CALLS??process.env.AZURE_FOUNDRY_DAILY_CALLS??0),
+    monthly=Number(process.env.AZURE_AI_MONTHLY_CALLS??process.env.AZURE_FOUNDRY_MONTHLY_CALLS??0);
+  return (process.env.AZURE_AI_ENABLED??process.env.AZURE_FOUNDRY_ENABLED)==='1'&&Number.isInteger(daily)&&daily>=1&&daily<=30&&Number.isInteger(monthly)&&monthly>=daily&&monthly<=300
     ? {daily,monthly} : null;
 }
 function json(res,value,status=200){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(value));}
@@ -99,9 +100,9 @@ export function createMarketServer({feed:injectedFeed,storageEnabled=cloudEnable
       ['assistant_milliusd','assistant-reserved-milliusd#'+month,Math.floor(monthlyAssistantDollars*1000)],['x_post_reads','x-posts#'+month,Number(process.env.X_MONTHLY_POST_READ_LIMIT||1000)],
       ...Object.entries(workLimits).map(([key,limit])=>['daily_'+key.replaceAll('-','_'),key+'#'+day,limit]),
       ['daily_cpu_ms','cpu-ms#'+day,1800000]];
-    const foundry=isAzure?foundryAllowance():null;
-    if(foundry)resources.push(['azure_foundry_calls_day','azure-assistant#foundry#'+day,foundry.daily],
-      ['azure_foundry_calls_month','azure-assistant#foundry#'+month,foundry.monthly]);
+    const ai=isAzure?azureAIAllowance():null;
+    if(ai)resources.push(['azure_foundry_calls_day','azure-assistant#foundry#'+day,ai.daily],
+      ['azure_foundry_calls_month','azure-assistant#foundry#'+month,ai.monthly]);
     const {rows}=await database.query('SELECT key,used::float8 FROM market_lab.quotas WHERE key=ANY($1::text[]) AND expires_at>now()',
       [resources.map(row=>row[1])]);
     const used=new Map(rows.map(row=>[row.key,row.used]));
@@ -332,8 +333,8 @@ export function createMarketServer({feed:injectedFeed,storageEnabled=cloudEnable
             const allowed=await consume(day+'#'+input.fingerprint,30,172800);
             return allowed?json(res,{allowed}):throttle('throttle_assistant_allowance',{allowed});
           }
-          const foundry=foundryAllowance();
-          const allowed=Boolean(foundry)&&await consume('foundry#'+day,foundry.daily,172800)&&await consume('foundry#'+month,foundry.monthly,45*86400);
+          const ai=azureAIAllowance();
+          const allowed=Boolean(ai)&&await consume('foundry#'+day,ai.daily,172800)&&await consume('foundry#'+month,ai.monthly,45*86400);
           return json(res,{allowed});
         }
         if(url.pathname==='/internal/assistant/read-azure'||url.pathname==='/internal/assistant/read'){
