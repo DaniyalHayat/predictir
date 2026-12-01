@@ -67,6 +67,19 @@ function bestBid(levels=[]){
 function AskWhy({panel,onAsk,label}){
   return <button type="button" className="text-button" onClick={()=>onAsk(panel)} aria-label={'Ask why about '+label}>Ask why <ArrowUpRight size={14}/></button>;
 }
+function ContractTitle({text}){
+  const heading=useRef(null),[truncated,setTruncated]=useState(false);
+  useEffect(()=>{
+    const target=heading.current;
+    if(!target)return;
+    const update=()=>setTruncated(target.scrollHeight>target.clientHeight+1);
+    update();
+    const observer=new ResizeObserver(update);
+    observer.observe(target);
+    return()=>observer.disconnect();
+  },[text]);
+  return <><h2 ref={heading} data-testid="selected-title">{text}</h2><details className="full-contract-title" hidden={!truncated} key={text}><summary>Read full contract title</summary><p>{text}</p></details></>;
+}
 
 const MarketRow=memo(function MarketRow({row,selected,opinion,onSelect,onResearch,livePrices,quotesExpired}) {
   const side=opinion?.side;
@@ -437,7 +450,7 @@ export default function App({paperWorkspace=false,privateControls=<></>}={}) {
       <PaneResize key={preferences.layout} paneId="market-catalog" label="Market list width" minimum={240} maximum={520} reserve={428} preference={preferences.layout}/>
       <section className="contract-panel" id="contract-content" aria-label="Selected contract">{market?<>
         <div className="contract-summary" id="contract-summary">
-        <div className="contract-heading"><button className="mobile-back text-button" onClick={showMarkets}><ArrowLeft size={16}/>Markets</button><div className="contract-meta"><span>{categories.find(c=>c[0]===market.category)?.[1]||listLabel}</span><span>Trading closes {dateLabel(market.close_time)}</span></div><h2 data-testid="selected-title">{contractTitle(market)}</h2>{contractTitle(market).length>130&&<details className="full-contract-title"><summary>Read full contract title</summary><p>{contractTitle(market)}</p></details>}{eventTitle&&eventTitle!==contractTitle(market)&&<p className="contract-event" data-testid="selected-event">{eventTitle}</p>}{scheduledAt&&Number.isFinite(Date.parse(scheduledAt))&&<p className="contract-schedule">Scheduled <time dateTime={scheduledAt}>{new Date(scheduledAt).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'})}</time></p>}<div className="contract-identity"><code data-testid="selected-ticker">{market.ticker}</code><div className="contract-links"><button className="text-button" onClick={()=>{setPaperPreset(null);setTab('paper');}}>Paper trade <ArrowUpRight size={13}/></button><button className="text-button save-market" aria-pressed={account.watchlist.includes(market.ticker)} disabled={account.status!=='ready'} onClick={()=>{try{toggleSavedMarket(market.ticker);}catch(error){setNavigationError(error.message);}}}><Bookmark size={13}/>{account.watchlist.includes(market.ticker)?'Saved':'Save'}</button><a href={contractExchangeURL(market,selectedResearch?.series)} target="_blank" rel="noreferrer">View exchange <ArrowUpRight size={13}/></a></div></div></div>
+        <div className="contract-heading"><button className="mobile-back text-button" onClick={showMarkets}><ArrowLeft size={16}/>Markets</button><div className="contract-meta"><span>{categories.find(c=>c[0]===market.category)?.[1]||listLabel}</span><span>Trading closes {dateLabel(market.close_time)}</span></div><ContractTitle text={contractTitle(market)}/>{eventTitle&&eventTitle!==contractTitle(market)&&<p className="contract-event" data-testid="selected-event">{eventTitle}</p>}{scheduledAt&&Number.isFinite(Date.parse(scheduledAt))&&<p className="contract-schedule">Scheduled <time dateTime={scheduledAt}>{new Date(scheduledAt).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'})}</time></p>}<div className="contract-identity"><code data-testid="selected-ticker">{market.ticker}</code><div className="contract-links"><button className="text-button" onClick={()=>{setPaperPreset(null);setTab('paper');}}>Paper trade <ArrowUpRight size={13}/></button><button className="text-button save-market" aria-pressed={account.watchlist.includes(market.ticker)} disabled={account.status!=='ready'} onClick={()=>{try{toggleSavedMarket(market.ticker);}catch(error){setNavigationError(error.message);}}}><Bookmark size={13}/>{account.watchlist.includes(market.ticker)?'Saved':'Save'}</button><a href={contractExchangeURL(market,selectedResearch?.series)} target="_blank" rel="noreferrer">View exchange <ArrowUpRight size={13}/></a></div></div></div>
         <div className="quote-strip"><div><small>YES ask</small><strong className="yes-price">{cents(ask)}</strong></div><div><small>NO ask</small><strong className="no-price">{bid===null?'—':cents(1-bid)}</strong></div><div><small>YES spread</small><strong>{bid===null||ask===null?'—':cents(ask-bid)}</strong></div><button className="stream-state" onClick={()=>setPaused(v=>!v)} aria-pressed={paused}><span className={'status-dot '+(age===null||age>90||paused||closed?'delayed':'')}/><span>{closed?'Closed':paused?'Stream paused':streamStatus}<small>{age===null?'Waiting for quote':`${age}s since observation`}</small></span><ChevronDown size={14}/></button></div>
         <QuoteComparison bid={bid} ask={ask} age={age} forecast={selectedResearch?.forecast} stale={Boolean(selectedOpinion?.stale)} loading={researchLoading}/>
         </div>
