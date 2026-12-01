@@ -6,7 +6,7 @@ import {accessChallengeConfig} from './lib/workspace/access-challenge.mjs';
 import {shareAccessEnabled,shareAccessKind,privateAccessAllowed,publicAccessPath,renewApprovedShareCookie,PRIVATE_HEADERS} from './lib/private-access.mjs';
 
 export function proxy(request:NextRequest){
-  const nonce=randomBytes(18).toString('base64');
+  const nonce=request.nextUrl.pathname==='/lab.html'?'':randomBytes(18).toString('base64');
   const accessChallenge=request.nextUrl.pathname==='/access'&&Boolean(accessChallengeConfig().siteKey);
   const policy=contentSecurityPolicy({nonce,development:process.env.NODE_ENV==='development',accessChallenge});
   const requestHeaders=new Headers(request.headers);

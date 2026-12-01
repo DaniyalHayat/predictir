@@ -16,6 +16,7 @@ const h=await createCloudflareRuntimeHarness({backendHandler:async(request,{fixt
   const url=new URL(request.url),ticker=url.searchParams.get('ticker')||rows[0].ticker,market=rows.find(row=>row.ticker===ticker)||rows[0];
   if(url.pathname==='/api/session')return Response.json({kind:'guest',guest:{id:'synthetic-worker-guest',created_at:time(),last_active_at:time(),expires_at:new Date(Date.now()+21600000).toISOString()},login_configured:false});
   if(url.pathname==='/api/workspace/markets')return Response.json({markets:rows,as_of:time(),category:url.searchParams.get('category'),scope:'Synthetic local Worker runtime fixture.'});
+  if(url.pathname==='/api/resolve')return Response.json({contracts:rows.map(row=>({ticker:row.ticker,subtitle:row.title}))});
   if(url.pathname==='/api/workspace/context')return Response.json({market,fees:{coefficient:.07,as_of:time()}});
   if(url.pathname==='/api/book')return Response.json(book(ticker));
   if(url.pathname==='/api/workspace/history')return Response.json({ticker,rows:[]});
@@ -56,6 +57,12 @@ await context.route(h.origin+'/**',async route=>{
   await page.getByRole('button',{name:'Close at bids',exact:true}).first().click();await page.getByText(/Paper close recorded for 1 contracts/).waitFor();report.paperClose=true;
   const before=page.url();await page.locator('.market-row .market-select').nth(1).click();assert.notEqual(page.url(),before);
   await page.goBack();await page.waitForURL('**/*market=KXSYNTHETIC-WORKER-A');await page.locator('[data-market-ticker="KXSYNTHETIC-WORKER-A"].selected').waitFor();report.sameDocumentHistory=true;
+  await page.goto(h.origin+'/lab.html',{waitUntil:'domcontentloaded'});
+  await page.waitForFunction(()=>typeof document.getElementById('lookup')?.onsubmit==='function',{},{timeout:5000});
+  await page.getByLabel('Exchange market URL or exact contract ticker',{exact:true}).fill(rows[0].ticker);
+  await page.getByRole('button',{name:'Find contract',exact:true}).click();
+  await page.locator('#contracts option').filter({hasText:rows[0].ticker}).waitFor();
+  assert.equal(await page.locator('#contracts option').count(),2);assert.equal(await page.locator('#watch').isEnabled(),true);report.staticWorkbenchModuleAndLookup=true;
   report.runtimeErrors=errors.length;report.policyErrors=policyErrors.length;report.bridgeFailures=bridgeFailures;
   assert.equal(errors.length,0);assert.equal(policyErrors.length,0);assert.equal(bridgeFailures,0);
   console.log(JSON.stringify(report));
