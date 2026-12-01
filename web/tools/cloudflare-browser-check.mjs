@@ -61,7 +61,8 @@ await context.route(h.origin+'/**',async route=>{
   await page.waitForFunction(()=>typeof document.getElementById('lookup')?.onsubmit==='function',{},{timeout:5000});
   await page.getByLabel('Exchange market URL or exact contract ticker',{exact:true}).fill(rows[0].ticker);
   await page.getByRole('button',{name:'Find contract',exact:true}).click();
-  await page.locator('#contracts option').filter({hasText:rows[0].ticker}).waitFor();
+  await page.locator('#contracts option').filter({hasText:rows[0].ticker}).waitFor({state:'attached'});
+  await page.locator('#contracts').selectOption(rows[0].ticker);assert.equal(await page.locator('#contracts').inputValue(),rows[0].ticker);
   assert.equal(await page.locator('#contracts option').count(),2);assert.equal(await page.locator('#watch').isEnabled(),true);report.staticWorkbenchModuleAndLookup=true;
   report.runtimeErrors=errors.length;report.policyErrors=policyErrors.length;report.bridgeFailures=bridgeFailures;
   assert.equal(errors.length,0);assert.equal(policyErrors.length,0);assert.equal(bridgeFailures,0);
