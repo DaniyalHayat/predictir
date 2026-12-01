@@ -78,6 +78,40 @@ function verifiedResearchNotes(packet,ticker,now,contract,unverifiedForecast=fal
   return notes.length?'## Verified contract details\n\n'+notes.join('\n\n'):'';
 }
 
+function azureSourceTrail(packets,ticker,now){
+  const research=packets.get('get_research'),retained=packets.get('search_retained_evidence');
+  const rows=value=>Array.isArray(value)?value:[];
+  const text=(value,maximum)=>typeof value==='string'?value.replace(/[\u0000-\u001f\u007f\[\]<>]/g,' ').trim().slice(0,maximum):'';
+  const date=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))&&Date.parse(value)<=now+300000?new Date(value).toISOString():null;
+  const publicURL=value=>{
+    const url=safePublicURL(value);if(!url||url.length>1200)return null;
+    const parsed=new URL(url);
+    return parsed.hostname==='api.spotify.com'||/(?:^|\/)(?:account|journal|portfolio|internal)(?:\/|$)/i.test(parsed.pathname)||
+      [...parsed.searchParams.keys()].some(key=>/token|secret|password|api.?key|signature/i.test(key))?null:url;
+  };
+  const seen=new Set(rows(research?.rules?.settlement_sources).map(row=>publicURL(row?.url)).filter(Boolean)),lines=[];
+  let bytes=0;
+  const add=(row,scope)=>{
+    const url=publicURL(row?.url),label=text(row?.title||row?.publisher,140);
+    const published=date(row?.published_at),retrieved=date(row?.retrieved_at),publisher=text(row?.publisher,80);
+    if(!url||!label||seen.has(url)||!published&&!retrieved||lines.length>=4)return;
+    const stamp=[published&&'published '+published,retrieved&&'retrieved '+retrieved].filter(Boolean).join('; ');
+    const line=scope+': '+sourceLinks([{url,label}]).replace(/^Sources checked: /,'')+(publisher?' — '+publisher:'')+' ('+stamp+').';
+    const length=Buffer.byteLength(line);if(bytes+length>4500)return;
+    seen.add(url);lines.push(line);bytes+=length;
+  };
+  const researchAge=now-Date.parse(research?.as_of||'');
+  if(research?.ticker===ticker&&researchAge>=-5000&&researchAge<=90000)
+    for(const row of rows(research.evidence).slice(0,5))add(row,row?.match_scope==='related'?'Related context':row?.match_scope==='matched'?'Matched public record':'Public source record');
+  if(retained?.ticker===ticker)for(const row of rows(retained.citations).slice(0,8)){
+    if(row?.ticker!==ticker||!date(row.retrieved_at)||!Number.isFinite(Date.parse(row.expires_at))||Date.parse(row.expires_at)<=now)continue;
+    add(row,'Retained source record');
+  }
+  return '## Source trail\n\n'+(lines.length?
+    'Public records returned for this contract, with their supplied dates and retrieval scope. An included citation does not establish the outcome or an independent probability.\n\n'+lines.join('\n\n'):
+    'No additional dated source citation passed this check. Settlement links and exchange metadata are not independent outcome evidence.');
+}
+
 function explainLineup(forecast,ticker,now,fixtureId){
   const feedback=forecast?.availability_feedback,row=feedback?.scenarios?.[0],range=feedback?.decision_interval;
   const checked=Date.parse(feedback?.source?.retrieved_at),probability=value=>Number.isFinite(value)&&value>=0&&value<=1;
@@ -314,8 +348,8 @@ async function azureReadback(request,{ticker,messages,model,executionControls,pa
       const unverifiedForecast=!currentIndependentForecast(research);
       const explanation=generated&&(unverifiedForecast?qualitativeExplanation(generated.text):generated.text);
       if(explanation?.trim()){
-        const verified=verifiedResearchNotes(research,ticker,Date.now(),contract,unverifiedForecast);
-        answer=explanation+(verified?'\n\n'+verified:'');mode='azure-generated';provider=generated.provider;
+        const now=Date.now(),verified=verifiedResearchNotes(research,ticker,now,contract,unverifiedForecast);
+        answer=explanation+(verified?'\n\n'+verified:'')+'\n\n'+azureSourceTrail(packets,ticker,now);mode='azure-generated';provider=generated.provider;
       }
     }
     signal.throwIfAborted();
