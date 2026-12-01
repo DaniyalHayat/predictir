@@ -6,11 +6,11 @@ function Lines({lines}:{lines:string[]}){
     <a key={j} href={part.url} target="_blank" rel="noreferrer">{part.text}</a>:part.text)}</p>);
 }
 
-export function Answer({text,deep=false,contractTitle}:{text:string;deep?:boolean;contractTitle?:string}){
+export function Answer({text,deep=false,contractTitle,conversational=false}:{text:string;deep?:boolean;contractTitle?:string;conversational?:boolean}){
   const {sections,sources}=answerSections(text,{contractTitle});
   const [lead,...more]=sections;
   return <div className="answer">
-    {lead&&<section className="answer-lead"><h3>{lead.title}</h3><Lines lines={lead.lines}/></section>}
+    {lead&&<section className="answer-lead">{!conversational&&<h3>{lead.title}</h3>}<Lines lines={lead.lines}/></section>}
     {more.length>0&&<details className="answer-details" open={deep||undefined}><summary>Read the reasoning <small>{more.length} {more.length===1?'section':'sections'}</small></summary>
       {more.map(({title,lines},i)=><section className="answer-step" key={i}><h3>{title}</h3><Lines lines={lines}/></section>)}
     </details>}

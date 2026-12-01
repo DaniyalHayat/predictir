@@ -17,6 +17,7 @@ import {binaryBreakEvenExplanation} from './paper-scenario.mjs';
 import {safePublicURL} from './source-ranking.mjs';
 import {generateAzureExplanation} from './azure-assistant.mjs';
 import {cloudflareAccess} from '../cloudflare/ingress.mjs';
+import {decisionConversation,decisionQuestion} from './decision-conversation.mjs';
 const MODEL='google/gemini-2.5-flash-lite';
 const sourceLinks=sources=>'Sources checked: '+sources.map(({url,label})=>'['+(String(label||new URL(url).hostname).replace(/[\[\]\r\n]/g,' ').slice(0,100))+']('+url.replaceAll('(','%28').replaceAll(')','%29')+')').join(', ');
 const money=value=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(value);
@@ -338,7 +339,7 @@ async function azureReadback(request,{ticker,messages,model,executionControls,pa
   const question=scopedQuestion(messages),tools=planResearchReadback(question,{panel,detail});
   const authorize=async ({signal:deadline})=>(await reserve('foundry',deadline))?.allowed===true;
   const respond=async (packets,transport,timings=[])=>{
-    const wantsGeneration=answerIntent==='generated'&&!canary;
+    const wantsGeneration=answerIntent==='generated'&&!canary&&!decisionQuestion(question);
     let {answer,mode}=await azureResearchAnswer({question,ticker,panel,detail,executionControls,packets,tools,
       explain:{contract:explainContract,math:explainResearchMath,execution:explainExecutionMath},authorize,signal,env:canary||wantsGeneration?{}:env,foundryFetcher});
     let provider;
@@ -435,12 +436,13 @@ export async function assistantResponse(request,{createClient,generate=streamTex
     const headers={Authorization:'Bearer '+secret,'Content-Type':'application/json'};
     const question=scopedQuestion(messages);
     const generatedAnalysis=input.answer==='generated'&&!canary;
+    const decisionIntent=decisionQuestion(question);
     const contractIntent=!generatedAnalysis&&/^(?:explain the research view|why this research view|why did (?:you|u) (?:pick|choose|recommend)|what would change this view|which source matters for settlement)/i.test(question);
     const executionIntent=/^explain the execution lab(?: result\b|(?: with my selected settings)?[.!?]?$)/i.test(question);
     const mathIntent=/^explain the probability range and costs[.!?]?$/i.test(question);
     const reserve=()=>fetcher(new URL('/internal/assistant/reserve',backend),{method:'POST',headers,body:JSON.stringify({fingerprint}),signal:AbortSignal.timeout(12000)});
-    const guided=Boolean(panel||detail==='full')&&!generatedAnalysis&&!contractIntent&&!executionIntent&&!mathIntent;
-    if(worker&&!/^[\x21-\x7e]{32,8192}$/.test(env.AI_GATEWAY_API_KEY||'')&&!canary&&!guided&&!contractIntent&&!executionIntent&&!mathIntent)
+    const guided=Boolean(panel||detail==='full')&&!generatedAnalysis&&!contractIntent&&!executionIntent&&!mathIntent&&!decisionIntent;
+    if(worker&&!/^[\x21-\x7e]{32,8192}$/.test(env.AI_GATEWAY_API_KEY||'')&&!canary&&!guided&&!contractIntent&&!executionIntent&&!mathIntent&&!decisionIntent)
       return Response.json({error:'AI explanations are not configured on this deployment. The sourced contract analysis remains available.'},{status:503,headers:PRIVATE_HEADERS});
     const automaticAnalysis=panel==='analysis'&&messages.length===1&&
       question===assistantContext('analysis',ticker,{detail}).question;
@@ -461,7 +463,7 @@ export async function assistantResponse(request,{createClient,generate=streamTex
           ...(batch.timings.length?{'Server-Timing':batch.timings.join(', ')}:{})}});
       }
     }
-    const reservation=guided||contractIntent||executionIntent||mathIntent?null:await reserve();
+    const reservation=guided||contractIntent||executionIntent||mathIntent||decisionIntent?null:await reserve();
     client=createClient?await createClient(ticker,researchModel,executionControls):new Client({name:'predictir-web',version:'4.0.0'});
     if(!createClient)await client.connect(new StreamableHTTPClientTransport(new URL('/mcp',backend),{requestInit:{headers:{Authorization:'Bearer '+secret,'X-Market-Ticker':ticker,'X-Market-Model':researchModel,...(executionControls?{'X-Market-Execution':JSON.stringify(executionControls)}:{})}}}),{signal:request.signal,timeout:6000});
     if(guided){
@@ -499,15 +501,16 @@ export async function assistantResponse(request,{createClient,generate=streamTex
       const uncited=[...sources.values()].filter(row=>!answer.includes(row.url));
       return new Response(answer+(uncited.length?'\n\n'+sourceLinks(uncited):''),{headers:{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store','X-Research-Model':name,'X-Research-Transport':'MCP Streamable HTTP'}});
     };
-    if(contractIntent||executionIntent||mathIntent){
+    if(decisionIntent||contractIntent||executionIntent||mathIntent){
       const [packet,contract]=await Promise.all([
         readTool(executionIntent?'analyze_execution_lab':'get_research',{ticker,include_reporting:!executionIntent}),
-        contractIntent&&detail==='full'?readTool('get_contract',{ticker}):null,
+        decisionIntent||contractIntent&&detail==='full'?readTool('get_contract',{ticker}):null,
       ]);
       const enriched=contract?.ticker===ticker?{...packet,quotes:contract.quotes,quote_as_of:contract.book?.as_of}:packet;
-      const answer=executionIntent?explainExecutionMath(packet,ticker):mathIntent?explainResearchMath(packet,ticker):explainContract(enriched,ticker,Date.now(),detail==='full');
+      const answer=decisionIntent?decisionConversation({question,ticker,packets:new Map([['get_research',packet],['get_contract',contract]])}):
+        executionIntent?explainExecutionMath(packet,ticker):mathIntent?explainResearchMath(packet,ticker):explainContract(enriched,ticker,Date.now(),detail==='full');
       await client.close();
-      return readback(answer,executionIntent?'deterministic-execution-readback':mathIntent?'deterministic-research-readback':'deterministic-contract-brief');
+      return readback(answer,decisionIntent?'deterministic-decision-readback':executionIntent?'deterministic-execution-readback':mathIntent?'deterministic-research-readback':'deterministic-contract-brief');
     }
     const listed=await client.listTools();
     const tools=Object.fromEntries(listed.tools.filter(t=>allowed.has(t.name)).map(t=>[t.name,tool({

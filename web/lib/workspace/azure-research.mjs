@@ -1,6 +1,7 @@
 import {planAzureResearch,rankAzureEvidence} from './azure-assistant.mjs';
 import {safePublicURL} from './source-ranking.mjs';
 import {binaryBreakEvenExplanation} from './paper-scenario.mjs';
+import {decisionConversation,decisionQuestion} from './decision-conversation.mjs';
 
 const rows=value=>Array.isArray(value)?value:[];
 const clean=(value,length=400)=>typeof value==='string'?value.replace(/[\u0000-\u001f\u007f\[\]<>]/g,' ').trim().slice(0,length):'';
@@ -16,6 +17,7 @@ const panelTool={analysis:'get_contract',rules:'get_contract',history:'get_price
 export const assistantPanels=Object.freeze(Object.keys(panelTool));
 
 export function planResearchReadback(question,{panel,detail}={}){
+  if(decisionQuestion(question))return ['get_contract','get_research'];
   const intended=planAzureResearch(question).filter(tool=>tool!=='get_research');
   const quoteIntent=/\b(?:order book|bid|ask price|current quote|live quote|all-in entry|break-even)\b/i.test(question);
   const fullAnalysis=detail==='full'&&(!panel||['analysis','paper'].includes(panel));
@@ -310,6 +312,8 @@ function attributedReports(research,full){
 }
 
 export async function azureResearchAnswer({question,ticker,panel,detail,executionControls,packets,tools,explain,authorize,signal,env,foundryFetcher,now=Date.now()}){
+  const conversation=decisionConversation({question,ticker,packets,now});
+  if(conversation)return {answer:conversation,mode:'deterministic-decision-readback'};
   const research=packets.get('get_research'),contract=packets.get('get_contract');
   const wants=tool=>tools.includes(tool);
   const current=research&&fresh(research.as_of,now,90000),parts=[],full=detail==='full',guided=Boolean(panel||full);
