@@ -10,6 +10,24 @@ Use Node.js 26.12.1 and `ONNXRUNTIME_NODE_INSTALL=skip` for the frontend build.
 npm --prefix web ci
 npm --prefix web run cloudflare:build
 npm --prefix web run cloudflare:runtime-check
+```
+
+The browser check requires an isolated Playwright installation and its browser binary. From the repository root on Linux or macOS:
+
+```sh
+predictir_browser_dir="$(mktemp -d)"
+npm install --prefix "$predictir_browser_dir" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright@1.61.1
+"$predictir_browser_dir/node_modules/.bin/playwright" install --with-deps --only-shell chromium
+PREDICTIR_PLAYWRIGHT_DIR="$predictir_browser_dir" npm --prefix web run cloudflare:browser-check
+```
+
+In PowerShell:
+
+```powershell
+$predictirBrowserDir = Join-Path ([System.IO.Path]::GetTempPath()) ('predictir-browser-' + [guid]::NewGuid())
+npm install --prefix $predictirBrowserDir --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright@1.61.1
+& (Join-Path $predictirBrowserDir 'node_modules/.bin/playwright.cmd') install --only-shell chromium
+$env:PREDICTIR_PLAYWRIGHT_DIR = $predictirBrowserDir
 npm --prefix web run cloudflare:browser-check
 ```
 
