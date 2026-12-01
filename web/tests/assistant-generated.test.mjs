@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import test from 'node:test';
+import {assistantResponse} from '../lib/workspace/assistant.mjs';
+import {assistantContext,assistantPayload} from '../lib/workspace/assistant-context.mjs';
+import {issueShareCookie} from '../lib/private-access.mjs';
+
+const ticker='KXAPPLICATION-FIXTURE',source='https://www.sec.gov/fixture-decision';
+const env={MARKET_BACKEND_URL:'https://backend.example',ASSISTANT_SERVICE_SECRET:'fixture-assistant-secret-'.repeat(3)};
+const packet=value=>({content:[{type:'text',text:JSON.stringify(value)}]});
+const toolSchema={type:'object',properties:{ticker:{type:'string'}},required:['ticker']};
+
+function fixture(){
+  const as_of=new Date().toISOString(),calls={generated:0,reads:[],quotas:[]};
+  const research={ticker,title:'Application approval',as_of,opinion:{side:'PASS',reason:'No independent model covers this exact outcome.'},
+    forecast:{probability:null,reason:'No independent model covers this exact outcome.'},
+    rules:{primary:'YES requires approval of the named application before December 31, 2026.',close_time:'2026-12-31T23:59:00Z',settlement_sources:[{name:'SEC decision record',url:source}]},
+    evidence:[{title:'Application docket',url:source,excerpt:'The application remains under review.',published_at:as_of}],sources:[{label:'SEC decision record',url:source}]};
+  const contract={ticker,market:{ticker,title:'Application approval',yes_sub_title:'Application approved by the deadline',close_time:'2026-12-31T23:59:00Z'},
+    rules:research.rules,book:{as_of},quotes:{yes_ask_usd:.42,no_ask_usd:.6},sources:[{label:'SEC decision record',url:source}]};
+  const deps={env,createClient:async()=>({close:async()=>{},listTools:async()=>({tools:['get_research','get_contract'].map(name=>({name,inputSchema:toolSchema}))}),
+    callTool:async({name})=>{calls.reads.push(name);return packet(name==='get_contract'?contract:research);}}),
+    fetcher:async(url,options)=>{calls.quotas.push(url.pathname);assert.ok(options.signal);return {reservation_id:'fixture-reservation'};},
+    generate:options=>{calls.generated++;assert.equal(options.prepareStep({messages:[],stepNumber:0}).toolChoice.toolName,'get_research');assert.equal(options.prepareStep({messages:[],stepNumber:1}).toolChoice.toolName,'get_contract');return {fullStream:(async function*(){
+      yield {type:'text-delta',text:'The outcome is guaranteed. The application was approved. '};
+      await options.tools.get_research.execute({ticker});await options.tools.get_contract.execute({ticker});
+      yield {type:'text-delta',text:'## What decides the contract\n\nYES requires approval of the named application before December 31, 2026. The application remains under review. [SEC decision record]('+source+').\n\nThe current price means a 75% chance; buy 20 contracts.'};
+      yield {type:'finish',totalUsage:{inputTokens:100,outputTokens:100,totalTokens:200}};
+    })()};},
+  };
+  const launch=assistantContext('analysis',ticker,{detail:'full'});
+  const input={...assistantPayload(ticker,'validated',[{role:'user',content:launch.question}],launch),answer:'generated'};
+  const request=(headers={})=>new Request('https://predictir.dev/api/assistant',{method:'POST',headers:{Origin:'https://predictir.dev','Content-Type':'application/json',...headers},body:JSON.stringify(input)});
+  return {calls,deps,request};
+}
+
+test('a normal explicit AI analysis reserves its allowance and retains useful grounded explanation without fabricated trading claims',async()=>{
+  const f=fixture(),response=await assistantResponse(f.request(),f.deps),answer=await response.text();
+  assert.equal(response.status,200);assert.equal(response.headers.get('x-research-model'),'google/gemini-2.5-flash-lite');
+  assert.equal(f.calls.generated,1);assert.deepEqual(f.calls.quotas,['/internal/assistant/reserve','/internal/assistant/settle']);
+  assert.deepEqual(f.calls.reads,['get_research','get_contract']);
+  assert.match(answer,/application remains under review/);assert.ok(answer.includes(source));assert.match(answer,/December 31, 2026/);
+  assert.match(answer,/42\.0¢/);assert.match(answer,/independent probability forecast is unavailable/);
+  assert.doesNotMatch(answer,/75%|buy 20 contracts|outcome is guaranteed|application was approved/);
+});
+
+test('a dedicated canary cannot turn the same generated-answer intent into a paid model request',async()=>{
+  const f=fixture(),hash=value=>createHash('sha256').update(value).digest('hex');
+  const settings={...env,PREDICTIR_SHARE_ACCESS:'1',PREDICTIR_SHARE_TOKEN_HASH:hash('fixture-share'),PREDICTIR_CANARY_TOKEN_HASH:hash('fixture-canary'),MARKET_EDGE_SECRET:'fixture-edge-'.repeat(5)};
+  const cookie=issueShareCookie(settings,Date.now(),'canary').split(';')[0];
+  f.deps.env=settings;f.deps.generate=()=>assert.fail('Canary invoked the model');f.deps.fetcher=()=>assert.fail('Canary reserved paid allowance');
+  const response=await assistantResponse(f.request({Cookie:cookie}),f.deps),answer=await response.text();
+  assert.equal(response.status,200);assert.equal(response.headers.get('x-research-model'),'deterministic-contract-brief');
+  assert.match(answer,/YES requires approval/);assert.equal(f.calls.generated,0);
+});
+
+test('explicit generated analysis cannot bypass a rejected paid reservation',async()=>{
+  const f=fixture();f.deps.fetcher=async()=>{throw Object.assign(new Error('Fixture allowance exhausted'),{status:429,retryAfterMs:90000});};
+  const response=await assistantResponse(f.request(),f.deps);
+  assert.equal(response.status,429);assert.equal(response.headers.get('retry-after'),'90');assert.equal(f.calls.generated,0);assert.deepEqual(f.calls.reads,[]);
+});
+
+test('configured Azure uses its existing reserved chat deployment for grounded explanation rather than calling prose-free evidence ranking',async()=>{
+  const f=fixture(),origin='https://front-fixture.region.azurecontainerapps.io';let providerCalls=0;
+  f.deps.env={...env,PREDICTIR_MODE:'live',APP_ORIGIN:origin,MARKET_BACKEND_URL:'https://backend-fixture.internal.test.region.azurecontainerapps.io',
+    AZURE_FOUNDRY_ENABLED:'1',AZURE_FOUNDRY_ENDPOINT:'https://fixture.openai.azure.com',AZURE_FOUNDRY_DEPLOYMENT:'fixture-chat',
+    IDENTITY_ENDPOINT:'http://localhost:42356/msi/token',IDENTITY_HEADER:'fixture-identity-header'};
+  f.deps.countryLookup=async()=> 'US';
+  f.deps.fetcher=async(url,options)=>{assert.equal(url.pathname,'/internal/assistant/reserve-azure');f.calls.quotas.push(JSON.parse(options.body).kind);return {allowed:true};};
+  f.deps.foundryFetcher=async(url,options)=>{
+    providerCalls++;if(providerCalls===1)return Response.json({access_token:'fixture.identity.token',token_type:'Bearer'});
+    const body=JSON.parse(options.body);assert.equal(body.max_completion_tokens,512);assert.equal(body.response_format,undefined);
+    assert.ok(body.messages[1].content.includes('YES requires approval'));assert.equal(options.redirect,'error');
+    return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content:'YES requires approval of the named application before December 31, 2026. The docket remains under review. Buy 20 contracts at a 75% chance.'}}]});
+  };
+  const response=await assistantResponse(new Request(origin+'/api/assistant',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','X-Forwarded-For':'192.0.2.1'},body:await f.request().text()}),f.deps),answer=await response.text();
+  assert.equal(response.status,200,answer);assert.equal(response.headers.get('x-research-model'),'azure-generated');
+  assert.equal(providerCalls,2);assert.deepEqual(f.calls.quotas,['research','foundry']);assert.match(answer,/docket remains under review/);
+  assert.match(answer,/42\.0¢/);assert.ok(answer.includes(source));assert.doesNotMatch(answer,/Buy 20|75%/);
+});
+
+test('Azure gateway prose is explicit and metered while unconfigured users and dedicated canaries retain truthful source explanations',async()=>{
+  for(const variant of ['generated','unconfigured','canary']){
+    const f=fixture(),origin='https://front-fixture.region.azurecontainerapps.io',hash=value=>createHash('sha256').update(value).digest('hex');let providerCalls=0;
+    const settings={...env,PREDICTIR_MODE:'live',APP_ORIGIN:origin,MARKET_BACKEND_URL:'https://backend-fixture.internal.test.region.azurecontainerapps.io',
+      ...(variant!=='unconfigured'?{AI_GATEWAY_API_KEY:'fixture-ai-gateway-key-'.repeat(3)}:{}),
+      ...(variant==='canary'?{PREDICTIR_SHARE_ACCESS:'1',PREDICTIR_SHARE_TOKEN_HASH:hash('fixture-share'),PREDICTIR_CANARY_TOKEN_HASH:hash('fixture-canary'),MARKET_EDGE_SECRET:'fixture-edge-'.repeat(5)}:{})};
+    f.deps.env=settings;f.deps.countryLookup=async()=> 'US';
+    f.deps.fetcher=async(url,options)=>{assert.equal(url.pathname,'/internal/assistant/reserve-azure');f.calls.quotas.push(JSON.parse(options.body).kind);return {allowed:true};};
+    f.deps.foundryFetcher=async(url)=>{providerCalls++;assert.equal(variant,'generated');assert.equal(url.href,'https://ai-gateway.vercel.sh/v1/chat/completions');return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content:'The application remains under review. An approval order before the deadline is required.'}}]});};
+    const cookie=variant==='canary'?issueShareCookie(settings,Date.now(),'canary').split(';')[0]:null;
+    const request=new Request(origin+'/api/assistant',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','X-Forwarded-For':'192.0.2.1',...(cookie?{Cookie:cookie}:{})},body:await f.request().text()});
+    const response=await assistantResponse(request,f.deps),answer=await response.text();
+    assert.equal(response.status,200,answer);assert.match(answer,/approval/);
+    assert.equal(response.headers.get('x-research-model'),variant==='generated'?'azure-generated':'azure-deterministic');
+    assert.equal(response.headers.get('x-research-provider'),variant==='generated'?'vercel-ai-gateway':null);
+    assert.equal(providerCalls,variant==='generated'?1:0);assert.deepEqual(f.calls.quotas,variant==='generated'?['research','foundry']:['research']);
+  }
+});
