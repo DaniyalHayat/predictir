@@ -4,6 +4,7 @@ import {observeProviderAttempt} from '../runtime/telemetry.mjs';
 import {BROWSER_IDLE_SECONDS,BROWSER_MAX_SECONDS,BROWSER_REFRESH_SECONDS} from '../browser-session.mjs';
 import {azureOwnerConfig,azureOwnerLogout,verifyAzureOwner} from './azure-owner.mjs';
 import {azureOrigin} from './azure-mode.mjs';
+import {configuredCloudflareOrigin} from './access-admission.mjs';
 import '../../public/dashboard/paper.js';
 const SIX_HOURS=6*3600000,EIGHT_HOURS=8*3600000;
 const fail=(message,status=400)=>Object.assign(new Error(message),{status});
@@ -126,7 +127,8 @@ async function jsonBody(request,maximum=1500000){
 export function makeAccountHandler({storage,secret=process.env.ACCOUNT_COOKIE_SECRET||process.env.ASSISTANT_SERVICE_SECRET,ownerEmail=process.env.MARKET_OWNER_EMAIL,
   authFactory=()=>createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SERVICE_ROLE_KEY,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}}),
   configured=Boolean(process.env.SUPABASE_URL&&process.env.SUPABASE_SERVICE_ROLE_KEY&&ownerEmail),now=Date.now,secure=process.env.NODE_ENV==='production',
-  env=process.env,verifyEntraOwner=verifyAzureOwner}={}){
+  env=process.env,verifyEntraOwner=verifyAzureOwner,cloudflareAppOrigin=env.CLOUDFLARE_APP_ORIGIN}={}){
+  cloudflareAppOrigin=configuredCloudflareOrigin(cloudflareAppOrigin);
   const owner=String(ownerEmail||'').trim().toLowerCase();
   const azureLive=env.PREDICTIR_MODE==='live',entra=secure?azureOwnerConfig(env):null;
   configured=azureLive?Boolean(entra&&['consume','readOwnerPortfolio','saveOwnerPortfolio'].every(method=>typeof storage?.[method]==='function')):
@@ -166,6 +168,7 @@ export function makeAccountHandler({storage,secret=process.env.ACCOUNT_COOKIE_SE
       if(!methods[path])throw fail('Unknown account action.',404);
       if(!methods[path].includes(request.method))return Response.json({error:'Method not allowed.'},{status:405,headers:{'Allow':methods[path].join(', '),'Cache-Control':'no-store'}});
       const origin=request.headers.get('origin'),allowedOrigins=azureLive?[azureOrigin(env.APP_ORIGIN||'')]:['https://predictir.dev','https://www.predictir.dev'];
+      if(!azureLive&&cloudflareAppOrigin)allowedOrigins.push(cloudflareAppOrigin);
       if(!secure){try{const local=new URL(origin||request.url);if(local.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(local.hostname))allowedOrigins.push(local.origin);}catch{}}
       if(origin&&!allowedOrigins.includes(origin)||['POST','PUT'].includes(request.method)&&!origin)throw fail('Open this action from the application.',403);
       if(request.headers.get('sec-fetch-site')==='cross-site')throw fail('Open this action from the application.',403);

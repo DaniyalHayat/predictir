@@ -1,6 +1,7 @@
 import {createHash,createHmac,timingSafeEqual} from 'node:crypto';
 import {accessIngress} from './workspace/access-ingress.mjs';
 import {createAdmission} from './runtime/admission.mjs';
+import {sharedAccessAdmission} from './workspace/access-admission.mjs';
 import {browserSessionExpiry,BROWSER_IDLE_SECONDS,BROWSER_MAX_SECONDS,BROWSER_REFRESH_SECONDS,validBrowserSession} from './browser-session.mjs';
 
 export const SHARE_COOKIE='__Host-predictir-share';
@@ -148,10 +149,15 @@ export function shareHeaderForBackend(header,env=process.env,now=Date.now()){
   const replacement=issueShareCookie(env,now,'share',expiry).split(';',1)[0];
   return header.split(';').map(part=>part.trim().startsWith(SHARE_COOKIE+'=')?replacement:part.trim()).join('; ');
 }
-function rejectRedemption(ip,key,now){
+async function rejectRedemption(ip,key,now,{env,regional,fetcher,signal}){
   const fingerprint=createHmac('sha256',key).update('share-limit\0'+ip).digest('hex');
   if(!admitFailedRedemption(fingerprint,Math.floor(now/60000)))
     return Response.json({error:'Too many attempts. Try again in one minute.'},{status:429,headers:{...PRIVATE_HEADERS,'Retry-After':'60'}});
+  if(env.PREDICTIR_HOSTING==='cloudflare'){
+    const admission=await sharedAccessAdmission('failed-share',regional,{env,fetcher,signal});
+    if(!admission.allowed)return Response.json({error:admission.status===429?'Too many attempts. Try again in one minute.':'The private access check is temporarily unavailable.'},
+      {status:admission.status,headers:{...PRIVATE_HEADERS,...(admission.status===429?{'Retry-After':String(admission.retryAfterSeconds)}:{})}});
+  }
   return Response.json({error:'This private link is invalid or expired.'},{status:401,headers:PRIVATE_HEADERS});
 }
 async function accessBody(request){
@@ -161,7 +167,7 @@ async function accessBody(request){
   if(reader)try{while(true){const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>256){await reader.cancel();throw Object.assign(new Error(),{status:413});}parts.push(value);}}finally{reader.releaseLock();}
   return JSON.parse(Buffer.concat(parts).toString('utf8'));
 }
-export async function redeemShareAccess(request,{env=process.env,now=Date.now(),countryLookup}={}){
+export async function redeemShareAccess(request,{env=process.env,now=Date.now(),countryLookup,fetcher=fetch}={}){
   if(request.method!=='POST')return Response.json({error:'Use POST.'},{status:405,headers:PRIVATE_HEADERS});
   const share=settings(env);
   if(!shareAccessEnabled(env)||!share)return Response.json({error:'Private access is not configured.'},{status:503,headers:PRIVATE_HEADERS});
@@ -169,15 +175,16 @@ export async function redeemShareAccess(request,{env=process.env,now=Date.now(),
   const regional=await accessIngress(request.headers,env,countryLookup);
   if(regional.status!==200)return Response.json({error:'The access check could not be completed.'},{status:regional.status,headers:PRIVATE_HEADERS});
   const ip=regional.ip||request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()||'unknown';
+  const admission={env,regional,fetcher,signal:request.signal};
   try{
     const value=await accessBody(request);
-    if(!value||Object.keys(value).length!==1||typeof value.token!=='string'||!/^[A-Za-z0-9_-]{43,128}$/.test(value.token))return rejectRedemption(ip,share.key,now);
+    if(!value||Object.keys(value).length!==1||typeof value.token!=='string'||!/^[A-Za-z0-9_-]{43,128}$/.test(value.token))return rejectRedemption(ip,share.key,now,admission);
     const hash=createHash('sha256').update(value.token).digest('hex');
     const kind=['share','canary'].find(scope=>{
       const config=settings(env,scope);
       return config&&sameBytes(Buffer.from(hash),Buffer.from(config.hash));
     });
-    if(!kind)return rejectRedemption(ip,share.key,now);
+    if(!kind)return rejectRedemption(ip,share.key,now,admission);
     if(kind==='share'&&verifiedCookie(request.headers.get('cookie'),env,now,'share')?.v===2)
       return new Response(null,{status:204,headers:PRIVATE_HEADERS});
     return new Response(null,{status:204,headers:{...PRIVATE_HEADERS,'Set-Cookie':issueShareCookie(env,now,kind)}});
