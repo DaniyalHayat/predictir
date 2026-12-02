@@ -83,38 +83,14 @@ flowchart TD
 Selected tables from the committed schema; this is a schema diagram, not a production database capture.
 
 ```mermaid
-erDiagram
-    ARCHIVES ||--o{ SOURCE_BATCHES : retains
-    SOURCE_BATCHES ||--o{ MARKET_SNAPSHOTS : attributes
-    SOURCE_BATCHES ||--o{ SOURCE_OBSERVATIONS : attributes
-    ARCHIVES {
-        text key PK
-        char sha256
-        text object_path
-    }
-    SOURCE_BATCHES {
-        bigint id PK
-        text provider
-        text archive_key FK
-        timestamptz source_as_of
-        char sha256
-    }
-    MARKET_SNAPSHOTS {
-        text ticker PK
-        timestamptz observed_at PK
-        bigint batch_id FK
-        numeric yes_bid
-        numeric yes_ask
-    }
-    SOURCE_OBSERVATIONS {
-        text provider PK
-        text entity PK
-        text scope PK
-        text metric PK
-        date measurement_date PK
-        bigint batch_id PK, FK
-        numeric value
-    }
+flowchart TD
+    ARCHIVES["ARCHIVES<br/>PK key<br/>sha256 · object_path"]
+    BATCHES["SOURCE_BATCHES<br/>PK id · FK archive_key<br/>UNIQUE provider + sha256<br/>source_as_of · ingested_at"]
+    SNAPSHOTS["MARKET_SNAPSHOTS<br/>PK ticker + observed_at<br/>FK batch_id<br/>YES bid/ask · volume"]
+    OBSERVATIONS["SOURCE_OBSERVATIONS<br/>PK provider + entity + scope + metric<br/>+ measurement_date + batch_id<br/>FK batch_id · numeric value"]
+    ARCHIVES -->|archive_key| BATCHES
+    BATCHES -->|batch_id| SNAPSHOTS
+    BATCHES -->|batch_id| OBSERVATIONS
 ```
 
 [MCP tools](web/lib/workspace/mcp.mjs) · [Ingestion worker](web/cloud/pipeline.mjs) · [SQL schema](web/database/)
